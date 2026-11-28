@@ -1,5 +1,5 @@
 import type { ExtractedFormula, MathExpressionKind } from '../../core/types';
-import type { OcrWordBox } from './ocrEngine';
+import type { OcrLineBox, OcrWordBox } from './ocrEngine';
 
 export interface MathOcrAdapter {
   name: string;
@@ -15,6 +15,7 @@ export interface MathExtractionInput {
   text: string;
   pageNumber: number;
   wordBoxes?: OcrWordBox[];
+  lineBoxes?: OcrLineBox[];
   adapter?: MathOcrAdapter;
 }
 
@@ -392,9 +393,24 @@ function extract2DMathFromWordBoxes(
 export async function extractMathFormulasAdvanced(
   input: MathExtractionInput
 ): Promise<ExtractedFormula[]> {
-  const { text, pageNumber, wordBoxes, adapter } = input;
+  const { text, pageNumber, wordBoxes, lineBoxes, adapter } = input;
   const results: ExtractedFormula[] = [];
   const seen = new Set<string>();
+
+  const findFormulaBbox = (needleRaw: string): { x: number; y: number; width: number; height: number } | undefined => {
+    const normNeedle = needleRaw.replace(/\s+/g, '').toLowerCase();
+    if (!normNeedle || normNeedle.length < 2) return undefined;
+    if (lineBoxes && lineBoxes.length > 0) {
+      const hit = lineBoxes.find((ln) => {
+        const normLn = ln.text.replace(/\s+/g, '').toLowerCase();
+        return normLn.includes(normNeedle) || normNeedle.includes(normLn);
+      });
+      if (hit && hit.x1 > hit.x0 && hit.y1 > hit.y0) {
+        return { x: hit.x0, y: hit.y0, width: hit.x1 - hit.x0, height: hit.y1 - hit.y0 };
+      }
+    }
+    return undefined;
+  };
 
   // Pass A: 2D bounding-box spatial formulas
   if (wordBoxes && wordBoxes.length > 0) {
@@ -510,6 +526,7 @@ export async function extractMathFormulasAdvanced(
       uncertaintyReason,
       sourceMethod,
       confidence: Number(confidence.toFixed(2)),
+      bbox: findFormulaBbox(cleanExpr),
     });
   }
 

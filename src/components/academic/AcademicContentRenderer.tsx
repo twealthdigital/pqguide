@@ -37,8 +37,10 @@ import type {
   LanguageAnalysisResult,
   MergedTableCellSpan,
   OmrScanResult,
+  PageShapeElement,
   QrCodeMatch,
   ReconstructedBlock,
+  ReconstructedTextSpan,
   ScannerModuleRunReport,
   SignatureDetection,
   StampDetection,
@@ -76,11 +78,7 @@ export const KatexFormula: React.FC<{
   );
 };
 
-export const RichInlineText: React.FC<{ text: string; className?: string }> = ({
-  text,
-  className = 'text-sm leading-relaxed text-[#3A3D47]',
-}) => {
-  // Tokenize $$...$$ and $...$ safely into structured React nodes (no HTML injection)
+function tokenizeInlineMath(text: string): Array<{ kind: 'text' | 'block_math' | 'inline_math'; value: string }> {
   const parts: Array<{ kind: 'text' | 'block_math' | 'inline_math'; value: string }> = [];
   const regex = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
   let lastIndex = 0;
@@ -100,6 +98,15 @@ export const RichInlineText: React.FC<{ text: string; className?: string }> = ({
   if (lastIndex < text.length) {
     parts.push({ kind: 'text', value: text.slice(lastIndex) });
   }
+  return parts;
+}
+
+export const RichInlineText: React.FC<{ text: string; className?: string }> = ({
+  text,
+  className = 'text-sm leading-relaxed text-[#3A3D47]',
+}) => {
+  // Tokenize $$...$$ and $...$ safely into structured React nodes (no HTML injection)
+  const parts = tokenizeInlineMath(text);
 
   return (
     <div className={className}>
@@ -114,6 +121,100 @@ export const RichInlineText: React.FC<{ text: string; className?: string }> = ({
           </span>
         )
       )}
+    </div>
+  );
+};
+
+function sanitizeHexColor(color?: string): string | undefined {
+  if (!color) return undefined;
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color.trim()) ? color.trim() : undefined;
+}
+
+export const RichSpanText: React.FC<{
+  text?: string;
+  spans?: ReconstructedTextSpan[];
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  textColor?: string;
+  className?: string;
+}> = ({
+  text = '',
+  spans,
+  bold,
+  italic,
+  underline,
+  textColor,
+  className = 'text-sm leading-relaxed text-[#2D303A]',
+}) => {
+  if (!spans || spans.length === 0) {
+    const safeColor = sanitizeHexColor(textColor);
+    const blockCls = `${bold ? 'font-bold ' : ''}${italic ? 'italic ' : ''}${
+      underline ? 'underline underline-offset-2 decoration-[#1A1B20]/70 ' : ''
+    }${className}`;
+    return (
+      <div className={blockCls} style={safeColor ? { color: safeColor } : undefined}>
+        <RichInlineText text={text} className="inline" />
+      </div>
+    );
+  }
+
+  const baseColor = sanitizeHexColor(textColor);
+  const wrapCls = `${bold ? 'font-bold ' : ''}${italic ? 'italic ' : ''}${
+    underline ? 'underline underline-offset-2 decoration-[#1A1B20]/70 ' : ''
+  }${className}`;
+
+  return (
+    <div className={wrapCls} style={baseColor ? { color: baseColor } : undefined}>
+      {spans.map((sp, sIdx) => {
+        const parts = tokenizeInlineMath(sp.text);
+        const spanColor = sanitizeHexColor(sp.color);
+        const spanCls = `${sp.bold ? 'font-bold ' : ''}${sp.italic ? 'italic ' : ''}${
+          sp.underline ? 'underline underline-offset-2 decoration-[#1A1B20]/70 ' : ''
+        }`.trim();
+        const inner = parts.map((part, pIdx) =>
+          part.kind === 'block_math' ? (
+            <KatexFormula key={pIdx} latex={part.value} displayMode className="my-1" />
+          ) : part.kind === 'inline_math' ? (
+            <KatexFormula key={pIdx} latex={part.value} displayMode={false} className="mx-0.5" />
+          ) : (
+            <span key={pIdx} className="whitespace-pre-line">
+              {part.value}
+            </span>
+          )
+        );
+        if (sp.superscript) {
+          return (
+            <sup
+              key={sIdx}
+              className={`text-[0.75em] align-super ${spanCls}`}
+              style={spanColor ? { color: spanColor } : undefined}
+            >
+              {inner}
+            </sup>
+          );
+        }
+        if (sp.subscript) {
+          return (
+            <sub
+              key={sIdx}
+              className={`text-[0.75em] align-sub ${spanCls}`}
+              style={spanColor ? { color: spanColor } : undefined}
+            >
+              {inner}
+            </sub>
+          );
+        }
+        return (
+          <span
+            key={sIdx}
+            className={spanCls || undefined}
+            style={spanColor ? { color: spanColor } : undefined}
+          >
+            {inner}
+          </span>
+        );
+      })}
     </div>
   );
 };
@@ -1171,21 +1272,59 @@ export const ReconstructedPageFlow: React.FC<{
                 block.alignment ?? 'center'
               )}`}
             >
+              <RichSpanText
+                text={block.text}
+                spans={block.spans}
+                bold={block.bold}
+                italic={block.italic}
+                underline={block.underline}
+                textColor={block.textColor}
+                className="text-[11px] font-semibold tracking-wide text-[#686C78]"
+              />
+            </div>
+          );
+        }
+
+        if (block.kind === 'footer' || block.kind === 'page_number') {
+          if (!showPageHeaderFooter || !block.text) return null;
+          return (
+            <div
+              key={block.id || idx}
+              className={`border-t border-[#1A1B20]/[0.08] pt-1.5 text-[11px] text-[#686C78] font-mono-tabular ${blockAlignClass(
+                block.alignment ?? 'center'
+              )}`}
+            >
               {block.text}
             </div>
           );
         }
 
-        if (block.kind === 'footer') {
-          if (!showPageHeaderFooter || !block.text) return null;
+        if (block.kind === 'rule') {
+          return <hr key={block.id || idx} className="my-2 border-[#1A1B20]/15" />;
+        }
+
+        if (block.kind === 'logo') {
+          const logoUrl = sanitizeSafeUrl(
+            block.originalCropDataUrl || block.diagram?.originalCropDataUrl || block.diagram?.dataUrl
+          );
+          if (!logoUrl) return null;
           return (
             <div
               key={block.id || idx}
-              className={`border-t border-[#1A1B20]/[0.08] pt-1.5 text-[11px] text-[#686C78] ${blockAlignClass(
-                block.alignment ?? 'center'
-              )}`}
+              className={`py-1 flex ${
+                block.alignment === 'left'
+                  ? 'justify-start'
+                  : block.alignment === 'right'
+                    ? 'justify-end'
+                    : 'justify-center'
+              }`}
             >
-              {block.text}
+              <img
+                src={logoUrl}
+                alt={block.diagram?.caption || 'Institutional emblem'}
+                referrerPolicy="no-referrer"
+                className="max-h-20 w-auto object-contain rounded-lg border border-[#1A1B20]/10 bg-white p-1"
+              />
             </div>
           );
         }
@@ -1201,8 +1340,13 @@ export const ReconstructedPageFlow: React.FC<{
                   : 'text-sm sm:text-base font-bold'
               } ${searchRingCls}`}
             >
-              <RichInlineText
+              <RichSpanText
                 text={block.text}
+                spans={block.spans}
+                bold={block.bold ?? true}
+                italic={block.italic}
+                underline={block.underline}
+                textColor={block.textColor}
                 className={
                   level === 1
                     ? 'text-base sm:text-lg font-extrabold text-[#1A1B20]'
@@ -1221,7 +1365,15 @@ export const ReconstructedPageFlow: React.FC<{
                 block.alignment
               )} ${blockIndentClass(block.indentLevel)} ${searchRingCls}`}
             >
-              <RichInlineText text={block.text} className="text-xs sm:text-sm font-bold text-[#1A1B20]" />
+              <RichSpanText
+                text={block.text}
+                spans={block.spans}
+                bold={block.bold ?? true}
+                italic={block.italic}
+                underline={block.underline}
+                textColor={block.textColor}
+                className="text-xs sm:text-sm font-bold text-[#1A1B20]"
+              />
             </h4>
           );
         }
@@ -1276,8 +1428,13 @@ export const ReconstructedPageFlow: React.FC<{
                     </span>
                   )}
                   <div className="flex-1 min-w-0">
-                    <RichInlineText
+                    <RichSpanText
                       text={block.text}
+                      spans={block.spans}
+                      bold={block.bold}
+                      italic={block.italic}
+                      underline={block.underline}
+                      textColor={block.textColor}
                       className="text-sm font-medium text-[#1A1B20] leading-relaxed"
                     />
                     {variant === 'admin' && block.uncertain && block.uncertainReason && (
@@ -1305,8 +1462,43 @@ export const ReconstructedPageFlow: React.FC<{
                 </span>
               )}
               <div className="flex-1 min-w-0">
-                <RichInlineText text={block.text} className="text-xs sm:text-sm text-[#3A3D47] leading-relaxed" />
+                <RichSpanText
+                  text={block.text}
+                  spans={block.spans}
+                  bold={block.bold}
+                  italic={block.italic}
+                  underline={block.underline}
+                  textColor={block.textColor}
+                  className="text-xs sm:text-sm text-[#3A3D47] leading-relaxed"
+                />
               </div>
+            </div>
+          );
+        }
+
+        const safeCrop = sanitizeSafeUrl(block.originalCropDataUrl);
+        if (block.fidelityStatus === 'uncertain_crop' && safeCrop && (!block.text || variant === 'admin')) {
+          return (
+            <div
+              key={block.id || idx}
+              className={`rounded-xl border border-[#FDE68A] bg-[#FEF3C7]/30 p-2 space-y-1.5 ${searchRingCls}`}
+            >
+              <img
+                src={safeCrop}
+                alt={block.text || 'Original scan region crop'}
+                referrerPolicy="no-referrer"
+                className="max-h-32 w-auto rounded-lg border border-[#1A1B20]/10 bg-white"
+              />
+              {block.text && (
+                <RichSpanText
+                  text={block.text}
+                  spans={block.spans}
+                  className="text-xs text-[#3A3D47]"
+                />
+              )}
+              {variant === 'admin' && block.uncertainReason && (
+                <p className="text-[10px] font-semibold text-[#92400E]">{block.uncertainReason}</p>
+              )}
             </div>
           );
         }
@@ -1320,7 +1512,11 @@ export const ReconstructedPageFlow: React.FC<{
                   block.alignment
                 )} ${searchRingCls}`}
               >
-                <RichInlineText text={block.text} className="text-sm leading-relaxed text-[#3A3D47]" />
+                <RichSpanText
+                  text={block.text}
+                  spans={block.spans}
+                  className="text-sm leading-relaxed text-[#3A3D47]"
+                />
               </div>
             );
           }
@@ -1331,7 +1527,11 @@ export const ReconstructedPageFlow: React.FC<{
                 block.indentLevel
               )} ${searchRingCls}`}
             >
-              <RichInlineText text={block.text} className="text-sm leading-relaxed text-[#1A1B20]" />
+              <RichSpanText
+                text={block.text}
+                spans={block.spans}
+                className="text-sm leading-relaxed text-[#1A1B20]"
+              />
               {block.uncertainReason && (
                 <p className="mt-0.5 text-[10px] font-semibold text-[#92400E]">
                   {block.uncertainReason}
@@ -1349,10 +1549,28 @@ export const ReconstructedPageFlow: React.FC<{
                 block.alignment
               )} ${searchRingCls}`}
             >
-              <RichInlineText
+              <RichSpanText
                 text={block.text}
+                spans={block.spans}
+                bold={block.bold}
+                italic={block.italic}
+                underline={block.underline}
+                textColor={block.textColor}
                 className="text-sm leading-relaxed text-[#2D303A]"
               />
+              {safeCrop && variant === 'student' && block.fidelityStatus === 'uncertain_crop' && (
+                <details className="mt-1 text-[11px] text-[#686C78]">
+                  <summary className="cursor-pointer select-none underline underline-offset-2">
+                    View original scan crop
+                  </summary>
+                  <img
+                    src={safeCrop}
+                    alt="Original scan region crop"
+                    referrerPolicy="no-referrer"
+                    className="mt-1 max-h-28 rounded border border-[#1A1B20]/10 bg-white"
+                  />
+                </details>
+              )}
               {variant === 'admin' && block.uncertain && block.uncertainReason && (
                 <p className="mt-0.5 text-[10px] text-[#92400E]">{block.uncertainReason}</p>
               )}
@@ -1366,49 +1584,505 @@ export const ReconstructedPageFlow: React.FC<{
   );
 };
 
+export function hasReliablePageCoordinates(page: ExtractedPageContent): boolean {
+  if (!page.pageWidth || !page.pageHeight || page.pageWidth <= 0 || page.pageHeight <= 0) {
+    return false;
+  }
+  if (page.coordinateGranularity === 'none') return false;
+  const blocks = page.blocks ?? [];
+  if (blocks.length === 0) return false;
+  const positioned = blocks.filter(
+    (b) => b.bbox && b.bbox.width > 0 && b.bbox.height > 0
+  ).length;
+  return positioned / blocks.length >= 0.4;
+}
+
+const PageShapesOverlay: React.FC<{
+  shapes: PageShapeElement[];
+  pageWidth: number;
+  pageHeight: number;
+}> = ({ shapes, pageWidth, pageHeight }) => {
+  if (shapes.length === 0) return null;
+  return (
+    <svg
+      viewBox={`0 0 ${pageWidth} ${pageHeight}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 h-full w-full"
+    >
+      {shapes.map((sh) => {
+        const stroke = sh.strokeColor || '#1A1B20';
+        const sw = Math.max(0.8, sh.strokeWidth ?? 1.2);
+        const dash = sh.dashed ? `${sw * 4} ${sw * 2.5}` : undefined;
+        if (sh.kind === 'hline') {
+          const y = sh.bbox.y + sh.bbox.height / 2;
+          return (
+            <line
+              key={sh.id}
+              x1={sh.bbox.x}
+              y1={y}
+              x2={sh.bbox.x + sh.bbox.width}
+              y2={y}
+              stroke={stroke}
+              strokeOpacity="0.45"
+              strokeWidth={sw}
+              strokeDasharray={dash}
+            />
+          );
+        }
+        if (sh.kind === 'double_rule') {
+          const y = sh.bbox.y + sh.bbox.height / 2;
+          return (
+            <g key={sh.id}>
+              <line
+                x1={sh.bbox.x}
+                y1={y - sw * 1.4}
+                x2={sh.bbox.x + sh.bbox.width}
+                y2={y - sw * 1.4}
+                stroke={stroke}
+                strokeOpacity="0.55"
+                strokeWidth={sw}
+              />
+              <line
+                x1={sh.bbox.x}
+                y1={y + sw * 1.4}
+                x2={sh.bbox.x + sh.bbox.width}
+                y2={y + sw * 1.4}
+                stroke={stroke}
+                strokeOpacity="0.55"
+                strokeWidth={sw}
+              />
+            </g>
+          );
+        }
+        if (sh.kind === 'vline') {
+          const x = sh.bbox.x + sh.bbox.width / 2;
+          return (
+            <line
+              key={sh.id}
+              x1={x}
+              y1={sh.bbox.y}
+              x2={x}
+              y2={sh.bbox.y + sh.bbox.height}
+              stroke={stroke}
+              strokeOpacity="0.45"
+              strokeWidth={sw}
+              strokeDasharray={dash}
+            />
+          );
+        }
+        return (
+          <rect
+            key={sh.id}
+            x={sh.bbox.x}
+            y={sh.bbox.y}
+            width={sh.bbox.width}
+            height={sh.bbox.height}
+            fill={sh.fillColor || 'none'}
+            stroke={stroke}
+            strokeOpacity="0.4"
+            strokeWidth={sw}
+            strokeDasharray={dash}
+          />
+        );
+      })}
+    </svg>
+  );
+};
+
+export const FaithfulPageCanvas: React.FC<{
+  page: ExtractedPageContent;
+  variant?: 'admin' | 'student';
+  searchQuery?: string;
+  renderQuestionAction?: (
+    questionText: string,
+    questionLabel: string | undefined,
+    blockIndex: number
+  ) => React.ReactNode;
+}> = ({ page, variant = 'student', searchQuery = '', renderQuestionAction }) => {
+  const pageWidth = page.pageWidth ?? 0;
+  const pageHeight = page.pageHeight ?? 0;
+  if (!hasReliablePageCoordinates(page) || pageWidth <= 0 || pageHeight <= 0) {
+    return (
+      <ReconstructedPageFlow
+        page={page}
+        variant={variant}
+        searchQuery={searchQuery}
+        renderQuestionAction={renderQuestionAction}
+      />
+    );
+  }
+
+  const orderedBlocks = (page.blocks ?? [])
+    .map((block, index) => ({ block, index }))
+    .sort((a, b) => (a.block.readingOrder ?? a.index) - (b.block.readingOrder ?? b.index));
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  return (
+    <div className="overflow-x-auto rounded-2xl border border-[#1A1B20]/12 bg-[#F6F7F9] p-2 sm:p-4">
+      <div
+        className="relative mx-auto w-full min-w-[560px] max-w-[820px] bg-white shadow-[0_2px_10px_-4px_rgba(24,25,30,0.12)] border border-[#1A1B20]/10 overflow-hidden"
+        style={{
+          aspectRatio: `${pageWidth} / ${pageHeight}`,
+          containerType: 'inline-size',
+        }}
+      >
+        {page.shapes && page.shapes.length > 0 && (
+          <PageShapesOverlay
+            shapes={page.shapes}
+            pageWidth={pageWidth}
+            pageHeight={pageHeight}
+          />
+        )}
+
+        {orderedBlocks.map(({ block, index }) => {
+          if (!block.bbox || block.bbox.width <= 0 || block.bbox.height <= 0) {
+            return null;
+          }
+          const leftPct = Math.max(0, Math.min(98, (block.bbox.x / pageWidth) * 100));
+          const topPct = Math.max(0, Math.min(98, (block.bbox.y / pageHeight) * 100));
+          const widthPct = Math.max(2, Math.min(100 - leftPct, (block.bbox.width / pageWidth) * 100));
+          const heightPct = Math.max(1.2, Math.min(100 - topPct, (block.bbox.height / pageHeight) * 100));
+
+          const isSearchHit =
+            Boolean(normalizedQuery) &&
+            Boolean(
+              (block.text && block.text.toLowerCase().includes(normalizedQuery)) ||
+                (block.latex && block.latex.toLowerCase().includes(normalizedQuery)) ||
+                (block.table &&
+                  (block.table.caption?.toLowerCase().includes(normalizedQuery) ||
+                    block.table.headers.some((h) => h.toLowerCase().includes(normalizedQuery)) ||
+                    block.table.rows.some((r) => r.some((c) => c.toLowerCase().includes(normalizedQuery)))))
+            );
+          const hitCls = isSearchHit ? 'ring-2 ring-[#F59E0B] bg-[#FEF3C7]/35 rounded-sm' : '';
+
+          const estPt =
+            block.fontSizeEstimate && block.fontSizeEstimate > 0
+              ? block.fontSizeEstimate
+              : Math.max(9, Math.min(26, (pageWidth / 612) * 11));
+          const cqwSize = Math.max(1.05, Math.min(3.8, (estPt / pageWidth) * 100));
+          const geomStyle: React.CSSProperties = {
+            left: `${leftPct.toFixed(2)}%`,
+            top: `${topPct.toFixed(2)}%`,
+            width: `${widthPct.toFixed(2)}%`,
+            minHeight: `${heightPct.toFixed(2)}%`,
+            fontSize: `clamp(9px, ${cqwSize.toFixed(2)}cqw, 26px)`,
+            lineHeight: 1.25,
+          };
+
+          if (block.kind === 'rule') {
+            return null;
+          }
+
+          if (block.kind === 'logo') {
+            const logoUrl = sanitizeSafeUrl(
+              block.originalCropDataUrl || block.diagram?.originalCropDataUrl || block.diagram?.dataUrl
+            );
+            if (!logoUrl) return null;
+            return (
+              <div
+                key={block.id || index}
+                className={`absolute flex items-center justify-center ${hitCls}`}
+                style={{
+                  left: `${leftPct.toFixed(2)}%`,
+                  top: `${topPct.toFixed(2)}%`,
+                  width: `${widthPct.toFixed(2)}%`,
+                  height: `${heightPct.toFixed(2)}%`,
+                }}
+              >
+                <img
+                  src={logoUrl}
+                  alt={block.diagram?.caption || 'University emblem'}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-contain"
+                />
+              </div>
+            );
+          }
+
+          if (block.kind === 'diagram' && block.diagram) {
+            const cropUrl = sanitizeSafeUrl(block.diagram.originalCropDataUrl || block.diagram.dataUrl);
+            const hasVec = Boolean(block.diagram.vectorScene && block.diagram.vectorScene.polylines.length > 0);
+            return (
+              <div
+                key={block.id || index}
+                className={`absolute overflow-hidden rounded border border-[#1A1B20]/10 bg-white/95 ${hitCls}`}
+                style={{
+                  left: `${leftPct.toFixed(2)}%`,
+                  top: `${topPct.toFixed(2)}%`,
+                  width: `${widthPct.toFixed(2)}%`,
+                  height: `${heightPct.toFixed(2)}%`,
+                }}
+              >
+                {hasVec && block.diagram.vectorScene ? (
+                  <VectorSceneSvg scene={block.diagram.vectorScene} caption={block.diagram.caption} />
+                ) : cropUrl ? (
+                  <img
+                    src={cropUrl}
+                    alt={block.diagram.caption || 'Exam diagram'}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-contain"
+                  />
+                ) : null}
+              </div>
+            );
+          }
+
+          if (block.kind === 'table' && block.table) {
+            return (
+              <div
+                key={block.id || index}
+                className={`absolute overflow-auto bg-white/95 ${hitCls}`}
+                style={{
+                  left: `${leftPct.toFixed(2)}%`,
+                  top: `${topPct.toFixed(2)}%`,
+                  width: `${widthPct.toFixed(2)}%`,
+                  minHeight: `${heightPct.toFixed(2)}%`,
+                }}
+              >
+                <ExtractedTableCard table={block.table} variant="student" />
+              </div>
+            );
+          }
+
+          if (block.kind === 'formula' && (block.latex || block.text)) {
+            return (
+              <div
+                key={block.id || index}
+                className={`absolute flex items-center overflow-x-auto ${hitCls}`}
+                style={geomStyle}
+              >
+                <KatexFormula
+                  latex={block.latex || block.text || ''}
+                  displayMode={block.displayMode ?? false}
+                />
+              </div>
+            );
+          }
+
+          const safeCrop = sanitizeSafeUrl(block.originalCropDataUrl);
+          if (block.fidelityStatus === 'uncertain_crop' && safeCrop && !block.text) {
+            return (
+              <div
+                key={block.id || index}
+                className={`absolute overflow-hidden border border-[#FDE68A] bg-white ${hitCls}`}
+                style={{
+                  left: `${leftPct.toFixed(2)}%`,
+                  top: `${topPct.toFixed(2)}%`,
+                  width: `${widthPct.toFixed(2)}%`,
+                  height: `${heightPct.toFixed(2)}%`,
+                }}
+              >
+                <img
+                  src={safeCrop}
+                  alt="Uncertain region crop"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-contain"
+                />
+              </div>
+            );
+          }
+
+          if (!block.text) return null;
+
+          const alignCls = blockAlignClass(block.alignment);
+          const actionNode =
+            block.kind === 'question'
+              ? renderQuestionAction?.(block.text, block.label, index)
+              : null;
+
+          return (
+            <div
+              key={block.id || index}
+              className={`absolute ${alignCls} ${hitCls} ${
+                block.kind === 'header' || block.kind === 'footer' || block.kind === 'page_number'
+                  ? 'text-[#505460]'
+                  : 'text-[#1A1B20]'
+              }`}
+              style={geomStyle}
+            >
+              <div className="flex items-start gap-1">
+                {block.label && (block.kind === 'question' || block.kind === 'subquestion') && (
+                  <span className="font-mono-tabular font-bold shrink-0">{block.label}</span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <RichSpanText
+                    text={block.text}
+                    spans={block.spans}
+                    bold={block.bold || block.kind === 'heading' || block.kind === 'subheading'}
+                    italic={block.italic}
+                    underline={block.underline}
+                    textColor={block.textColor}
+                    className="leading-[1.25] text-inherit"
+                  />
+                </div>
+                {actionNode && <div className="shrink-0 scale-90 origin-top-right">{actionNode}</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export type DocumentRenderViewMode = 'faithful' | 'flow' | 'original';
+
 export const ReconstructedDocumentRenderer: React.FC<{
   pages: ExtractedPageContent[];
   variant?: 'admin' | 'student';
   searchQuery?: string;
+  defaultViewMode?: DocumentRenderViewMode;
   renderQuestionAction?: (
     questionText: string,
     questionLabel: string | undefined,
     blockIndex: number,
     pageNumber: number
   ) => React.ReactNode;
-}> = ({ pages, variant = 'student', searchQuery = '', renderQuestionAction }) => {
+}> = ({
+  pages,
+  variant = 'student',
+  searchQuery = '',
+  defaultViewMode,
+  renderQuestionAction,
+}) => {
   const orderedPages = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const anyCoordinates = orderedPages.some((pg) => hasReliablePageCoordinates(pg));
+  const anyOriginalImage = orderedPages.some((pg) => Boolean(pageImageUrl(pg)));
+  const allFailed =
+    orderedPages.length > 0 && orderedPages.every((pg) => pg.processingStatus === 'failed');
+
+  const initialMode: DocumentRenderViewMode =
+    defaultViewMode ??
+    (allFailed && anyOriginalImage
+      ? 'original'
+      : anyCoordinates
+        ? 'faithful'
+        : 'flow');
+  const [viewMode, setViewMode] = useState<DocumentRenderViewMode>(initialMode);
+
   if (orderedPages.length === 0) return null;
 
+  const effectiveMode: DocumentRenderViewMode =
+    viewMode === 'faithful' && !anyCoordinates
+      ? 'flow'
+      : viewMode === 'original' && !anyOriginalImage
+        ? anyCoordinates
+          ? 'faithful'
+          : 'flow'
+        : viewMode;
+
   return (
-    <div className="space-y-6">
-      {orderedPages.map((pg, idx) => (
-        <section
-          key={pg.pageNumber}
-          className={
-            idx > 0
-              ? 'pt-5 border-t-2 border-dashed border-[#1A1B20]/12 space-y-3'
-              : 'space-y-3'
-          }
-        >
-          {orderedPages.length > 1 && (
-            <div className="flex items-center justify-between text-[11px] font-mono-tabular font-semibold uppercase tracking-wider text-[#686C78]">
-              <span>Page {pg.pageNumber} of {orderedPages.length}</span>
-            </div>
-          )}
-          <ReconstructedPageFlow
-            page={pg}
-            variant={variant}
-            searchQuery={searchQuery}
-            renderQuestionAction={
-              renderQuestionAction
-                ? (qText, qLabel, blockIdx) =>
-                    renderQuestionAction(qText, qLabel, blockIdx, pg.pageNumber)
-                : undefined
-            }
-          />
-        </section>
-      ))}
+    <div className="space-y-4">
+      {(anyCoordinates || anyOriginalImage) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1A1B20]/[0.08] pb-3">
+          <p className="text-[11px] font-semibold text-[#686C78]">
+            {effectiveMode === 'faithful'
+              ? 'Coordinate-preserved document sheet'
+              : effectiveMode === 'original'
+                ? 'Original captured page image'
+                : 'Structured reading flow'}
+          </p>
+          <div className="inline-flex rounded-xl bg-[#F6F7F9] border border-[#1A1B20]/10 p-0.5 text-[11px] font-semibold">
+            {anyCoordinates && (
+              <button
+                type="button"
+                onClick={() => setViewMode('faithful')}
+                className={`rounded-lg px-2.5 py-1 cursor-pointer transition-colors ${
+                  effectiveMode === 'faithful'
+                    ? 'bg-[#1D1E23] text-white'
+                    : 'text-[#505460] hover:text-[#1A1B20]'
+                }`}
+              >
+                Faithful Layout
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setViewMode('flow')}
+              className={`rounded-lg px-2.5 py-1 cursor-pointer transition-colors ${
+                effectiveMode === 'flow'
+                  ? 'bg-[#1D1E23] text-white'
+                  : 'text-[#505460] hover:text-[#1A1B20]'
+              }`}
+            >
+              Structured Flow
+            </button>
+            {anyOriginalImage && (
+              <button
+                type="button"
+                onClick={() => setViewMode('original')}
+                className={`rounded-lg px-2.5 py-1 cursor-pointer transition-colors ${
+                  effectiveMode === 'original'
+                    ? 'bg-[#1D1E23] text-white'
+                    : 'text-[#505460] hover:text-[#1A1B20]'
+                }`}
+              >
+                Original Scan
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-6">
+        {orderedPages.map((pg, idx) => {
+          const origImg = pageImageUrl(pg);
+          return (
+            <section
+              key={pg.pageNumber}
+              className={
+                idx > 0
+                  ? 'pt-5 border-t-2 border-dashed border-[#1A1B20]/12 space-y-3'
+                  : 'space-y-3'
+              }
+            >
+              {orderedPages.length > 1 && (
+                <div className="flex items-center justify-between text-[11px] font-mono-tabular font-semibold uppercase tracking-wider text-[#686C78]">
+                  <span>
+                    Page {pg.pageNumber} of {orderedPages.length}
+                  </span>
+                </div>
+              )}
+
+              {effectiveMode === 'original' && origImg ? (
+                <figure className="rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] p-3">
+                  <img
+                    src={origImg}
+                    alt={`Original page ${pg.pageNumber}`}
+                    referrerPolicy="no-referrer"
+                    className="mx-auto max-h-[820px] w-auto rounded-xl bg-white object-contain"
+                  />
+                </figure>
+              ) : effectiveMode === 'faithful' && hasReliablePageCoordinates(pg) ? (
+                <FaithfulPageCanvas
+                  page={pg}
+                  variant={variant}
+                  searchQuery={searchQuery}
+                  renderQuestionAction={
+                    renderQuestionAction
+                      ? (qText, qLabel, blockIdx) =>
+                          renderQuestionAction(qText, qLabel, blockIdx, pg.pageNumber)
+                      : undefined
+                  }
+                />
+              ) : (
+                <ReconstructedPageFlow
+                  page={pg}
+                  variant={variant}
+                  searchQuery={searchQuery}
+                  renderQuestionAction={
+                    renderQuestionAction
+                      ? (qText, qLabel, blockIdx) =>
+                          renderQuestionAction(qText, qLabel, blockIdx, pg.pageNumber)
+                      : undefined
+                  }
+                />
+              )}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -1416,7 +2090,10 @@ export const ReconstructedDocumentRenderer: React.FC<{
 /** The scanned page image for a page, if there is one. */
 export function pageImageUrl(page: ExtractedPageContent, fallback?: string): string | undefined {
   const fromDiagram = page.diagrams.find((d) => d.id.startsWith('scan-sheet'))?.dataUrl;
-  return sanitizeSafeUrl(page.renderedPreviewUrl ?? fromDiagram ?? fallback) || undefined;
+  return (
+    sanitizeSafeUrl(page.originalPageImageUrl ?? page.renderedPreviewUrl ?? fromDiagram ?? fallback) ||
+    undefined
+  );
 }
 
 /**
@@ -1481,6 +2158,9 @@ export const ScannedPageSideBySide: React.FC<{
           ? 'Warnings'
           : 'Completed';
 
+  const canFaithful = hasReliablePageCoordinates(page);
+  const [paneMode, setPaneMode] = useState<'faithful' | 'flow'>(canFaithful ? 'faithful' : 'flow');
+
   return (
     <div
       className={`grid grid-cols-1 gap-3 items-start ${resolvedImageUrl ? 'md:grid-cols-2' : ''}`}
@@ -1514,10 +2194,32 @@ export const ScannedPageSideBySide: React.FC<{
       )}
       <div className="rounded-2xl border border-[#1A1B20]/10 bg-white p-4 space-y-3 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1A1B20]/[0.06] pb-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <p className="font-bold text-xs uppercase tracking-wider text-[#686C78]">
               Reconstructed Document · Page {page.pageNumber}
             </p>
+            {canFaithful && (
+              <div className="inline-flex rounded-lg bg-[#F6F7F9] border border-[#1A1B20]/10 p-0.5 text-[10px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setPaneMode('faithful')}
+                  className={`rounded px-2 py-0.5 cursor-pointer ${
+                    paneMode === 'faithful' ? 'bg-[#1D1E23] text-white' : 'text-[#505460]'
+                  }`}
+                >
+                  Faithful
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaneMode('flow')}
+                  className={`rounded px-2 py-0.5 cursor-pointer ${
+                    paneMode === 'flow' ? 'bg-[#1D1E23] text-white' : 'text-[#505460]'
+                  }`}
+                >
+                  Flow
+                </button>
+              </div>
+            )}
             {!resolvedImageUrl && onOpenOriginalFile && (
               <button
                 type="button"
@@ -1536,6 +2238,11 @@ export const ScannedPageSideBySide: React.FC<{
               {engineBadge && (
                 <span className="rounded-md bg-[#1D1E23] px-2 py-0.5 text-white">
                   {engineBadge}
+                </span>
+              )}
+              {page.coordinateGranularity && (
+                <span className="rounded-md bg-[#F6F7F9] px-2 py-0.5 text-[#505460]">
+                  {page.coordinateGranularity}-box
                 </span>
               )}
               {page.perspectiveCorrected && (
@@ -1584,7 +2291,11 @@ export const ScannedPageSideBySide: React.FC<{
           </div>
         )}
         <div className="break-words">
-          <ReconstructedPageFlow page={page} variant="admin" />
+          {paneMode === 'faithful' && canFaithful ? (
+            <FaithfulPageCanvas page={page} variant="admin" />
+          ) : (
+            <ReconstructedPageFlow page={page} variant="admin" />
+          )}
         </div>
       </div>
     </div>

@@ -136,6 +136,7 @@ export interface PastQuestionDoc {
   /** Optional worked answers, index-aligned with `questions` (null = not added yet). */
   solutions?: Array<QuestionSolution | null>;
   reconstructedPages?: ExtractedPageContent[];
+  academicStructure?: AcademicExamStructureReport;
   uploadedBy: string;
   uploadedById?: string;
   uploadedAt: string; // ISO string
@@ -637,7 +638,7 @@ export interface ExtractedDiagramAsset {
   id: string;
   pageNumber: number;
   caption: string;
-  kind: 'diagram' | 'chart' | 'illustration' | 'table_snapshot' | 'image';
+  kind: 'diagram' | 'chart' | 'illustration' | 'table_snapshot' | 'image' | 'logo' | 'icon' | 'seal';
   diagramType?: DiagramSemanticType;
   mimeType?: string;
   dataUrl?: string;
@@ -950,9 +951,39 @@ export interface UncertainSpan {
   bbox?: { x0: number; y0: number; x1: number; y1: number };
 }
 
+export type CoordinateGranularity = 'word' | 'line' | 'block' | 'none';
+
+export type FidelityStatus = 'exact' | 'reconstructed' | 'estimated' | 'uncertain_crop';
+
+export interface ReconstructedTextSpan {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  superscript?: boolean;
+  subscript?: boolean;
+  fontSize?: number;
+  fontSizeConfidence?: 'measured' | 'estimated';
+  fontFamilyHint?: string;
+  color?: string;
+  confidence?: number;
+  bbox?: { x: number; y: number; width: number; height: number };
+}
+
+export interface PageShapeElement {
+  id: string;
+  kind: 'hline' | 'vline' | 'rect' | 'double_rule';
+  bbox: { x: number; y: number; width: number; height: number };
+  strokeWidth?: number;
+  strokeColor?: string;
+  fillColor?: string;
+  dashed?: boolean;
+}
+
 export type ReconstructedBlockKind =
   | 'header'
   | 'footer'
+  | 'page_number'
   | 'heading'
   | 'subheading'
   | 'paragraph'
@@ -961,23 +992,43 @@ export type ReconstructedBlockKind =
   | 'table'
   | 'formula'
   | 'diagram'
+  | 'logo'
+  | 'rule'
   | 'uncertain';
 
 export interface ReconstructedBlock {
   id: string;
   kind: ReconstructedBlockKind;
   pageNumber: number;
+  readingOrder?: number;
   text?: string;
   label?: string;
   headingLevel?: 1 | 2 | 3;
   alignment?: 'left' | 'center' | 'right';
   indentLevel?: number;
+  indentPx?: number;
+  lineSpacingPx?: number;
+  paragraphSpacingPx?: number;
+  fontSizeEstimate?: number;
+  fontSizeConfidence?: 'measured' | 'estimated';
+  fontFamilyHint?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  textColor?: string;
+  columnIndex?: number;
+  columnCount?: number;
+  spans?: ReconstructedTextSpan[];
   latex?: string;
   displayMode?: boolean;
   table?: ExtractedTable;
   diagram?: ExtractedDiagramAsset;
   uncertain?: boolean;
   uncertainReason?: string;
+  fidelityStatus?: FidelityStatus;
+  originalCropDataUrl?: string;
+  cropBbox?: { x: number; y: number; width: number; height: number };
+  coordinateGranularity?: CoordinateGranularity;
   bbox?: { x: number; y: number; width: number; height: number };
 }
 
@@ -992,10 +1043,18 @@ export interface ExtractedPageContent {
   processingStatus?: ExtractionQualityStatus;
   isIncomplete?: boolean;
   wasTruncated?: boolean;
+  pageWidth?: number;
+  pageHeight?: number;
+  sourcePageWidth?: number;
+  sourcePageHeight?: number;
+  pageRotationDeg?: number;
+  coordinateGranularity?: CoordinateGranularity;
+  columnCount?: number;
   qualityMetrics?: PageImageQualityMetrics;
   preprocessingApplied?: string[];
   errors?: string[];
   renderedPreviewUrl?: string;
+  originalPageImageUrl?: string;
   ocrEngineUsed?:
     | 'surya'
     | 'tesseract'
@@ -1014,6 +1073,7 @@ export interface ExtractedPageContent {
   diagrams: ExtractedDiagramAsset[];
   tables: ExtractedTable[];
   formulas: ExtractedFormula[];
+  shapes?: PageShapeElement[];
   headerLines?: string[];
   footerLines?: string[];
   blocks?: ReconstructedBlock[];

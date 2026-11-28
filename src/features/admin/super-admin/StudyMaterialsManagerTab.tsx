@@ -185,6 +185,7 @@ export const StudyMaterialsManagerTab: React.FC<StudyMaterialsManagerTabProps> =
         originalFileName: uploadedFileMeta?.originalFileName,
         extractedText: uploadedFileMeta?.extractedText,
         attachmentPreviewUrl: uploadedFileMeta?.attachmentPreviewUrl,
+        reconstructedPages: uploadedFileMeta?.reconstructedPages,
         status: targetStatus,
         uploadedBy: currentUser.fullName,
         uploadedAt: new Date().toISOString(),

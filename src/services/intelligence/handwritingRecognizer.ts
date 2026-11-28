@@ -2,7 +2,7 @@ import type {
   HandwritingAnalysisResult,
   HandwritingRegion,
 } from '../../core/types';
-import type { OcrWordBox } from './ocrEngine';
+import type { OcrLineBox, OcrWordBox } from './ocrEngine';
 
 export interface HandwritingAdapterResult {
   text: string;
@@ -29,6 +29,7 @@ export interface HandwritingAnalysisInput {
   ocrText: string;
   ocrConfidence: number | null;
   wordBoxes?: OcrWordBox[];
+  lineBoxes?: OcrLineBox[];
   adapter?: HandwritingEngineAdapter;
   isScannedOrRaster?: boolean;
 }
@@ -66,7 +67,8 @@ function analyzeLineBands(
   gray: Uint8Array,
   width: number,
   height: number,
-  wordBoxes: OcrWordBox[] | undefined
+  wordBoxes: OcrWordBox[] | undefined,
+  lineBoxes: OcrLineBox[] | undefined
 ): TextLineBand[] {
   if (width < 80 || height < 80 || gray.length < width * height) {
     return [];
@@ -209,20 +211,36 @@ function analyzeLineBands(
           ) / Math.max(1, bh)
         : 0;
 
-    // Match overlapping OCR words
+    // Match overlapping OCR words (or genuine OCR lines if provider returns line-level coordinates)
     const lineWords = (wordBoxes ?? []).filter((wb) => {
       const cy = (wb.y0 + wb.y1) / 2;
       return cy >= band.y0 - 4 && cy <= band.y1 + 4;
     });
+    const overlappingLines =
+      lineWords.length === 0 && lineBoxes && lineBoxes.length > 0
+        ? lineBoxes.filter((lb) => {
+            const cy = (lb.y0 + lb.y1) / 2;
+            return cy >= band.y0 - 6 && cy <= band.y1 + 6;
+          })
+        : [];
 
-    const wordCountInOcr = lineWords.length;
+    const wordCountInOcr =
+      lineWords.length > 0
+        ? lineWords.length
+        : overlappingLines.reduce((acc, l) => acc + l.text.trim().split(/\s+/).filter(Boolean).length, 0);
     const lowConfWords = lineWords.filter((w) => w.confidence < 62);
     const lowConfidenceFraction =
-      wordCountInOcr > 0 ? lowConfWords.length / wordCountInOcr : 0;
+      lineWords.length > 0
+        ? lowConfWords.length / lineWords.length
+        : overlappingLines.length > 0
+          ? overlappingLines.filter((l) => l.confidence < 62).length / overlappingLines.length
+          : 0;
     const meanWordConfidence =
-      wordCountInOcr > 0
-        ? lineWords.reduce((a, w) => a + w.confidence, 0) / wordCountInOcr
-        : 0;
+      lineWords.length > 0
+        ? lineWords.reduce((a, w) => a + w.confidence, 0) / lineWords.length
+        : overlappingLines.length > 0
+          ? overlappingLines.reduce((a, l) => a + l.confidence, 0) / overlappingLines.length
+          : 0;
 
     results.push({
       y0: band.y0,
@@ -236,7 +254,10 @@ function analyzeLineBands(
       longLigatureFraction,
       wordCountInOcr,
       lowConfidenceFraction,
-      ocrLineText: lineWords.map((w) => w.text).join(' ').trim(),
+      ocrLineText:
+        lineWords.length > 0
+          ? lineWords.map((w) => w.text).join(' ').trim()
+          : overlappingLines.map((l) => l.text).join(' ').trim(),
       meanWordConfidence,
       uncertainWords: lowConfWords.map((w) => w.text),
     });
@@ -255,6 +276,7 @@ export async function analyzeHandwritingRegions(
     pageNumber,
     ocrText,
     wordBoxes,
+    lineBoxes,
     adapter,
     isScannedOrRaster = true,
   } = input;
@@ -276,7 +298,7 @@ export async function analyzeHandwritingRegions(
       ? process.env.HTR_MODEL_DIR
       : undefined;
 
-  const bands = analyzeLineBands(gray, width, height, wordBoxes);
+  const bands = analyzeLineBands(gray, width, height, wordBoxes, lineBoxes);
   const regions: HandwritingRegion[] = [];
 
   for (let i = 0; i < bands.length; i += 1) {

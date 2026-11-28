@@ -1,6 +1,13 @@
-import type { DocumentSourceType, MaterialSection, SemesterType } from '../core/types';
+import type {
+  AcademicExamStructureReport,
+  DocumentSourceType,
+  ExtractedPageContent,
+  MaterialSection,
+  SemesterType,
+} from '../core/types';
 import { sanitizePlainText, sanitizeSingleLine } from '../core/security';
 import { fileToScanInput, scanSingleAcademicInput } from './intelligence/documentScannerEngine';
+import { queryServerOcrCapabilities } from './intelligence/ocrRouter';
 import { extractQuestionsFromText } from './intelligence/structuredParser';
 
 export interface ProcessedDocumentResult {
@@ -12,6 +19,8 @@ export interface ProcessedDocumentResult {
   suggestedSession: string;
   suggestedSemester: SemesterType;
   suggestedQuestions: string[];
+  reconstructedPages?: ExtractedPageContent[];
+  academicStructure?: AcademicExamStructureReport;
   processingSummary: string;
 }
 
@@ -25,6 +34,7 @@ export interface ProcessedStudyMaterialResult {
   suggestedSummary: string;
   suggestedSections: MaterialSection[];
   suggestedReadMinutes: number;
+  reconstructedPages?: ExtractedPageContent[];
   processingSummary: string;
 }
 
@@ -32,8 +42,13 @@ export interface ProcessedStudyMaterialResult {
 export async function processUploadedDocument(
   file: File
 ): Promise<ProcessedDocumentResult> {
-  const input = await fileToScanInput(file);
-  const artifact = await scanSingleAcademicInput(input);
+  const [input, capabilities] = await Promise.all([
+    fileToScanInput(file),
+    queryServerOcrCapabilities().catch(() => null),
+  ]);
+  const artifact = await scanSingleAcademicInput(input, {
+    visionFallback: capabilities?.vision?.available ? 'auto' : 'off',
+  });
   const structuredQuestions = (artifact.academicStructure?.questions ?? [])
     .slice(0, 24)
     .map((q) => {
@@ -75,6 +90,8 @@ export async function processUploadedDocument(
             .map((l) => sanitizeSingleLine(l, 240))
             .filter((l) => l.length > 10)
             .slice(0, 12),
+    reconstructedPages: artifact.pages,
+    academicStructure: artifact.academicStructure,
     processingSummary: `Processed ${artifact.pageCount} page(s) (${artifact.extractionQualityStatus})${
       artifact.averageOcrConfidence !== null
         ? ` · OCR ${artifact.averageOcrConfidence}%`
@@ -86,8 +103,13 @@ export async function processUploadedDocument(
 export async function processUploadedStudyMaterial(
   file: File
 ): Promise<ProcessedStudyMaterialResult> {
-  const input = await fileToScanInput(file);
-  const artifact = await scanSingleAcademicInput(input);
+  const [input, capabilities] = await Promise.all([
+    fileToScanInput(file),
+    queryServerOcrCapabilities().catch(() => null),
+  ]);
+  const artifact = await scanSingleAcademicInput(input, {
+    visionFallback: capabilities?.vision?.available ? 'auto' : 'off',
+  });
   const lines = artifact.extractedText
     .split(/\r?\n/)
     .map((l) => sanitizeSingleLine(l, 400))
@@ -112,6 +134,7 @@ export async function processUploadedStudyMaterial(
     suggestedSummary: artifact.summary,
     suggestedSections,
     suggestedReadMinutes: Math.max(2, Math.min(45, Math.ceil(wordCount / 180))),
+    reconstructedPages: artifact.pages,
     processingSummary: `Extracted ${wordCount} words across ${artifact.pageCount} page(s) (${artifact.extractionQualityStatus}).`,
   };
 }

@@ -148,13 +148,52 @@ export function parseAcademicExamStructure(params: {
     questions.push(q);
   };
 
-  const attachAssetsForPage = (q: ParsedExamQuestion, pg: ExtractedPageContent) => {
+  const findQuestionYRange = (
+    q: ParsedExamQuestion,
+    pg: ExtractedPageContent,
+    lineIdx: number,
+    totalLines: number
+  ): { y0: number; y1: number } => {
+    const blocks = pg.blocks ?? [];
+    const matchedBlk = blocks.find(
+      (b) =>
+        b.bbox &&
+        b.text &&
+        (b.text.toLowerCase().includes(q.stem.slice(0, 22).toLowerCase()) ||
+          b.kind === 'question' && b.label?.toLowerCase().includes(q.questionNumber.toLowerCase()))
+    );
+    if (matchedBlk?.bbox) {
+      const nextQBlk = blocks.find(
+        (b) => b !== matchedBlk && b.kind === 'question' && b.bbox && b.bbox.y > matchedBlk.bbox!.y + 8
+      );
+      return {
+        y0: Math.max(0, matchedBlk.bbox.y - 24),
+        y1: nextQBlk?.bbox ? nextQBlk.bbox.y : (pg.pageHeight ?? 1600),
+      };
+    }
+    const pageH = pg.pageHeight ?? 1600;
+    const estY = (lineIdx / Math.max(1, totalLines)) * pageH;
+    return { y0: Math.max(0, estY - pageH * 0.08), y1: Math.min(pageH, estY + pageH * 0.35) };
+  };
+
+  const attachAssetsForPage = (
+    q: ParsedExamQuestion,
+    pg: ExtractedPageContent,
+    lineIdx = 0,
+    totalLines = 1
+  ) => {
     const qTextLower = `${q.stem} ${q.subquestions.map((s) => s.text).join(' ')}`.toLowerCase();
+    const qRange = findQuestionYRange(q, pg, lineIdx, totalLines);
+
     for (const f of pg.formulas ?? []) {
       if (!q.formulaIds.includes(f.id)) {
         const snippet = f.rawText.slice(0, 12).toLowerCase();
+        const inBand = f.bbox
+          ? f.bbox.y + f.bbox.height * 0.5 >= qRange.y0 && f.bbox.y + f.bbox.height * 0.5 <= qRange.y1
+          : false;
         if (
           qTextLower.includes(snippet) ||
+          inBand ||
           pg.formulas.length <= 2 ||
           qTextLower.includes('calculate') ||
           qTextLower.includes('evaluate') ||
@@ -166,24 +205,39 @@ export function parseAcademicExamStructure(params: {
     }
     for (const t of pg.tables ?? []) {
       if (!q.tableIds.includes(t.id)) {
+        const inBand = t.bbox
+          ? t.bbox.y + t.bbox.height * 0.5 >= qRange.y0 && t.bbox.y <= qRange.y1
+          : false;
         if (
           qTextLower.includes('table') ||
           (t.caption && qTextLower.includes(t.caption.toLowerCase().slice(0, 8))) ||
+          inBand ||
           pg.tables.length === 1
         ) {
           q.tableIds.push(t.id);
         }
       }
     }
-    for (const d of pg.diagrams ?? []) {
-      if (d.id.startsWith('scan-sheet')) continue;
+    const nonLogoDiagrams = (pg.diagrams ?? []).filter(
+      (d) => !d.id.startsWith('scan-sheet') && d.kind !== 'logo' && d.kind !== 'seal' && d.kind !== 'icon'
+    );
+    for (const d of nonLogoDiagrams) {
       if (!q.diagramIds.includes(d.id)) {
+        const inBand = d.bbox
+          ? d.bbox.y + d.bbox.height * 0.5 >= qRange.y0 && d.bbox.y <= qRange.y1
+          : false;
+        const captionMatch = d.caption && /fig(?:ure)?\s*\d+/i.test(d.caption)
+          ? qTextLower.includes(d.caption.match(/fig(?:ure)?\s*\d+/i)![0].toLowerCase())
+          : false;
         if (
-          qTextLower.includes('figure') ||
-          qTextLower.includes('diagram') ||
-          qTextLower.includes('graph') ||
-          qTextLower.includes('circuit') ||
-          pg.diagrams.length === 1
+          captionMatch ||
+          inBand ||
+          ((qTextLower.includes('figure') ||
+            qTextLower.includes('diagram') ||
+            qTextLower.includes('graph') ||
+            qTextLower.includes('circuit')) &&
+            nonLogoDiagrams.length === 1) ||
+          nonLogoDiagrams.length === 1
         ) {
           q.diagramIds.push(d.id);
         }
@@ -201,13 +255,14 @@ export function parseAcademicExamStructure(params: {
       .map((l) => l.trimEnd())
       .filter((l) => l.trim().length > 0);
 
-    for (const rawLine of lines) {
+    for (let lIdx = 0; lIdx < lines.length; lIdx += 1) {
+      const rawLine = lines[lIdx];
       const trimmed = rawLine.trim();
       if (/^---\s*Page\s+\d+\s*---$/i.test(trimmed)) continue;
       if (/^Page\s+\d+(?:\s+of\s+\d+)?$/i.test(trimmed)) continue;
       if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
         // Markdown table row belongs cleanly to table assets
-        if (activeQuestion) attachAssetsForPage(activeQuestion, pg);
+        if (activeQuestion) attachAssetsForPage(activeQuestion, pg, lIdx, lines.length);
         continue;
       }
 
@@ -268,7 +323,7 @@ export function parseAcademicExamStructure(params: {
           incompleteReasons: [],
           isUncertain: /\[uncertain:/i.test(trimmed),
         };
-        attachAssetsForPage(qObj, pg);
+        attachAssetsForPage(qObj, pg, lIdx, lines.length);
         pushQuestion(qObj);
         activeQuestion = qObj;
         continue;
@@ -324,7 +379,7 @@ export function parseAcademicExamStructure(params: {
           activeQuestion.subquestions.push(subObj);
           activeSubquestion = subObj;
           if (/\[uncertain:/i.test(trimmed)) activeQuestion.isUncertain = true;
-          attachAssetsForPage(activeQuestion, pg);
+          attachAssetsForPage(activeQuestion, pg, lIdx, lines.length);
           continue;
         }
 
@@ -383,7 +438,7 @@ export function parseAcademicExamStructure(params: {
           activeQuestion.stem = sanitizeSingleLine(`${activeQuestion.stem} ${appended}`, 1000);
         }
         if (/\[uncertain:/i.test(trimmed)) activeQuestion.isUncertain = true;
-        attachAssetsForPage(activeQuestion, pg);
+        attachAssetsForPage(activeQuestion, pg, lIdx, lines.length);
       }
     }
   }

@@ -1,10 +1,13 @@
 import { sanitizePlainText, sanitizeSingleLine } from '../../core/security';
 import type {
+  CoordinateGranularity,
   ExtractedDiagramAsset,
   ExtractedFormula,
   ExtractedPageContent,
   ExtractedTable,
+  PageShapeElement,
   ReconstructedBlock,
+  ReconstructedTextSpan,
   UncertainSpan,
 } from '../../core/types';
 import { enrichExtractedTable } from './advancedTableExtractor';
@@ -18,6 +21,10 @@ export interface PdfPlacedTokenInput {
   y: number;
   w: number;
   h: number;
+  bold?: boolean;
+  italic?: boolean;
+  fontFamilyHint?: string;
+  color?: string;
 }
 
 export interface ReconstructPageBlocksInput {
@@ -36,6 +43,8 @@ export interface ReconstructPageBlocksInput {
   headerLines?: string[];
   footerLines?: string[];
   uncertainSpans?: UncertainSpan[];
+  shapes?: PageShapeElement[];
+  coordinateGranularity?: CoordinateGranularity;
 }
 
 interface SpatialTextLine {
@@ -48,10 +57,21 @@ interface SpatialTextLine {
   confidence?: number;
   cells?: Array<{ text: string; x0: number; x1: number }>;
   columnBand: 'full' | 'left' | 'right';
+  fontSizeConfidence: 'measured' | 'estimated';
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontFamilyHint?: string;
+  textColor?: string;
+  spans?: ReconstructedTextSpan[];
 }
 
 function isInlineFigure(d: ExtractedDiagramAsset): boolean {
   return !d.id.startsWith('scan-sheet') && !d.id.startsWith('pdf-diag-');
+}
+
+function isLogoAssetKind(kind?: ExtractedDiagramAsset['kind']): boolean {
+  return kind === 'logo' || kind === 'seal' || kind === 'icon';
 }
 
 function normalizeCmp(text: string): string {
@@ -322,9 +342,62 @@ function buildLinesFromPdfTokens(
       let prevEndX: number | null = null;
       const cellGapThresh = Math.max(11, avgH * 1.15);
 
+      const spans: ReconstructedTextSpan[] = [];
+      let boldWeight = 0;
+      let italicWeight = 0;
+      let totalWeight = 0;
+      const fontHintCounts = new Map<string, number>();
+      const colorCounts = new Map<string, number>();
+
       for (const tok of line) {
         const cleanedTok = tok.str.trim();
         if (!cleanedTok) continue;
+        const wLen = cleanedTok.length;
+        totalWeight += wLen;
+        if (tok.bold) boldWeight += wLen;
+        if (tok.italic) italicWeight += wLen;
+        if (tok.fontFamilyHint) {
+          fontHintCounts.set(tok.fontFamilyHint, (fontHintCounts.get(tok.fontFamilyHint) ?? 0) + wLen);
+        }
+        if (tok.color) {
+          colorCounts.set(tok.color, (colorCounts.get(tok.color) ?? 0) + wLen);
+        }
+
+        const tokSpan: ReconstructedTextSpan = {
+          text: tok.str.trimEnd(),
+          bold: tok.bold || undefined,
+          italic: tok.italic || undefined,
+          fontSize: Number(tok.h.toFixed(1)),
+          fontSizeConfidence: 'measured',
+          fontFamilyHint: tok.fontFamilyHint,
+          color: tok.color,
+          bbox: {
+            x: tok.x,
+            y: Math.max(0, pageHeight - tok.y - tok.h),
+            width: tok.w,
+            height: tok.h,
+          },
+        };
+        const prevSpan = spans[spans.length - 1];
+        if (
+          prevSpan &&
+          Boolean(prevSpan.bold) === Boolean(tokSpan.bold) &&
+          Boolean(prevSpan.italic) === Boolean(tokSpan.italic) &&
+          prevSpan.color === tokSpan.color &&
+          Math.abs((prevSpan.fontSize ?? avgH) - (tokSpan.fontSize ?? avgH)) <= 1.2
+        ) {
+          prevSpan.text = `${prevSpan.text} ${cleanedTok}`;
+          if (prevSpan.bbox && tokSpan.bbox) {
+            const x0s = Math.min(prevSpan.bbox.x, tokSpan.bbox.x);
+            const y0s = Math.min(prevSpan.bbox.y, tokSpan.bbox.y);
+            const x1s = Math.max(prevSpan.bbox.x + prevSpan.bbox.width, tokSpan.bbox.x + tokSpan.bbox.width);
+            const y1s = Math.max(prevSpan.bbox.y + prevSpan.bbox.height, tokSpan.bbox.y + tokSpan.bbox.height);
+            prevSpan.bbox = { x: x0s, y: y0s, width: x1s - x0s, height: y1s - y0s };
+          }
+        } else {
+          spans.push(tokSpan);
+        }
+
         if (prevEndX !== null) {
           const gap = tok.x - prevEndX;
           if (gap > Math.max(18, avgH * 1.9)) {
@@ -353,6 +426,8 @@ function buildLinesFromPdfTokens(
         cells.push({ text: curCellText.trim(), x0: cellX0, x1: cellX1 });
       }
       if (assembled.trim()) {
+        const dominantFont = Array.from(fontHintCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+        const dominantColor = Array.from(colorCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
         out.push({
           text: assembled.trimEnd(),
           topY,
@@ -362,6 +437,12 @@ function buildLinesFromPdfTokens(
           avgH,
           cells,
           columnBand,
+          fontSizeConfidence: 'measured',
+          bold: totalWeight > 0 && boldWeight / totalWeight >= 0.55 ? true : undefined,
+          italic: totalWeight > 0 && italicWeight / totalWeight >= 0.55 ? true : undefined,
+          fontFamilyHint: dominantFont,
+          textColor: dominantColor,
+          spans: spans.length > 0 ? spans : undefined,
         });
       }
     }
@@ -499,16 +580,69 @@ function buildLinesFromOcrBoxes(
       }
     }
 
+    const lineAvgH = Math.max(8, ln.y1 - ln.y0);
+    const spans: ReconstructedTextSpan[] = [];
+    let boldChars = 0;
+    let italicChars = 0;
+    let totalChars = 0;
+
+    if (lineWords.length > 0) {
+      for (const w of lineWords) {
+        const wLen = w.text.trim().length;
+        totalChars += wLen;
+        if (w.bold) boldChars += wLen;
+        if (w.italic) italicChars += wLen;
+        const wSpan: ReconstructedTextSpan = {
+          text: w.text,
+          bold: w.bold || undefined,
+          italic: w.italic || undefined,
+          fontSize: w.pointSize ?? Number(lineAvgH.toFixed(1)),
+          fontSizeConfidence: 'estimated',
+          confidence: w.confidence,
+          bbox: { x: w.x0, y: w.y0, width: w.x1 - w.x0, height: w.y1 - w.y0 },
+        };
+        const prev = spans[spans.length - 1];
+        if (
+          prev &&
+          Boolean(prev.bold) === Boolean(wSpan.bold) &&
+          Boolean(prev.italic) === Boolean(wSpan.italic)
+        ) {
+          prev.text = `${prev.text} ${w.text}`;
+          if (prev.bbox && wSpan.bbox) {
+            const x0s = Math.min(prev.bbox.x, wSpan.bbox.x);
+            const y0s = Math.min(prev.bbox.y, wSpan.bbox.y);
+            const x1s = Math.max(prev.bbox.x + prev.bbox.width, wSpan.bbox.x + wSpan.bbox.width);
+            const y1s = Math.max(prev.bbox.y + prev.bbox.height, wSpan.bbox.y + wSpan.bbox.height);
+            prev.bbox = { x: x0s, y: y0s, width: x1s - x0s, height: y1s - y0s };
+          }
+        } else {
+          spans.push(wSpan);
+        }
+      }
+    } else {
+      spans.push({
+        text: ln.text,
+        fontSize: Number(lineAvgH.toFixed(1)),
+        fontSizeConfidence: 'estimated',
+        confidence: ln.confidence,
+        bbox: { x: ln.x0, y: ln.y0, width: ln.x1 - ln.x0, height: ln.y1 - ln.y0 },
+      });
+    }
+
     return {
       text: ln.text,
       topY: ln.y0,
       bottomY: ln.y1,
       x0: ln.x0,
       x1: ln.x1,
-      avgH: Math.max(8, ln.y1 - ln.y0),
+      avgH: lineAvgH,
       confidence: ln.confidence,
       cells: cells.length > 0 ? cells : undefined,
       columnBand,
+      fontSizeConfidence: 'estimated',
+      bold: totalChars > 0 && boldChars / totalChars >= 0.55 ? true : undefined,
+      italic: totalChars > 0 && italicChars / totalChars >= 0.55 ? true : undefined,
+      spans,
     };
   };
 
@@ -571,14 +705,26 @@ export function reconstructPageBlocks(
     pdfPageWidth,
     pdfPageHeight,
     pageWidth,
+    pageHeight,
     headerLines = [],
     footerLines = [],
     uncertainSpans = [],
+    shapes = [],
+    coordinateGranularity: providedGranularity,
   } = input;
 
   const inlineDiagrams = diagrams.filter(isInlineFigure);
   const hasPdfTokens = Boolean(pdfPlacedTokens && pdfPlacedTokens.length > 0 && pdfPageHeight);
   const hasOcrLines = Boolean(lineBoxes && lineBoxes.length > 0);
+  const granularity: CoordinateGranularity =
+    providedGranularity ??
+    (hasPdfTokens
+      ? 'word'
+      : wordBoxes && wordBoxes.length > 0
+        ? 'word'
+        : hasOcrLines
+          ? 'line'
+          : 'none');
 
   if (!hasPdfTokens && !hasOcrLines) {
     return buildBlocksFromStructuredText({
@@ -600,6 +746,12 @@ export function reconstructPageBlocks(
       ...(pdfPlacedTokens ?? []).map((t) => t.x + t.w),
       612
     );
+  const effectiveHeight =
+    (hasPdfTokens ? pdfPageHeight : pageHeight) ||
+    Math.max(
+      ...(lineBoxes ?? []).map((l) => l.y1),
+      pdfPageHeight ?? 792
+    );
 
   const spatialSource = hasPdfTokens
     ? buildLinesFromPdfTokens(pdfPlacedTokens!, effectiveWidth, pdfPageHeight!)
@@ -619,8 +771,30 @@ export function reconstructPageBlocks(
     });
   }
 
+  // Detect horizontal underlines directly under line baselines from extracted shapes
+  if (shapes.length > 0) {
+    const hShapes = shapes.filter((s) => s.kind === 'hline' || s.kind === 'double_rule');
+    for (const ln of spatialLines) {
+      const lineW = Math.max(1, ln.x1 - ln.x0);
+      const isUnderlined = hShapes.some((s) => {
+        if (s.bbox.y < ln.bottomY - 3 || s.bbox.y > ln.bottomY + Math.max(8, ln.avgH * 0.5)) {
+          return false;
+        }
+        const ovX = Math.min(ln.x1, s.bbox.x + s.bbox.width) - Math.max(ln.x0, s.bbox.x);
+        return ovX / lineW >= 0.55;
+      });
+      if (isUnderlined) {
+        ln.underline = true;
+        if (ln.spans) {
+          ln.spans = ln.spans.map((sp) => ({ ...sp, underline: true }));
+        }
+      }
+    }
+  }
+
   const heights = spatialLines.map((l) => l.avgH).sort((a, b) => a - b);
   const medianH = Math.max(8, heights[Math.floor(heights.length * 0.5)] || 12);
+  const colCount = spatialSource.isTwoColumn ? 2 : 1;
 
   // Estimate left body margin for relative indentation
   const leftMargins = spatialLines
@@ -656,10 +830,15 @@ export function reconstructPageBlocks(
       .map(normalizeCmp)
   );
 
+  const isPrintedPageNumberText = (s: string): boolean =>
+    /^(?:[-—]\s*)?(?:page\s*)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?(?:\s*[-—])?$/i.test(s.trim());
+
   const filteredLines = spatialLines.filter((ln) => {
     const norm = normalizeCmp(ln.text);
     if (!norm) return false;
-    if (headerNorms.has(norm) || footerNorms.has(norm)) return false;
+    if ((headerNorms.has(norm) || footerNorms.has(norm)) && !isPrintedPageNumberText(ln.text)) {
+      return false;
+    }
     if (absorbedCaptionNorms.has(norm) || absorbedTableCaptionNorms.has(norm)) return false;
 
     const midX = (ln.x0 + ln.x1) * 0.5;
@@ -750,8 +929,12 @@ export function reconstructPageBlocks(
 
   // Sort events respecting 2-column segmentation (topFull -> leftCol -> rightCol -> bottomFull) or single-column Y order
   if (spatialSource.isTwoColumn) {
+    const colTextEvents = events.filter((e) => e.kind === 'line' && e.columnBand !== 'full');
     const colTop = Math.min(
-      ...events.filter((e) => e.columnBand !== 'full').map((e) => e.topY),
+      ...(colTextEvents.length > 0
+        ? colTextEvents
+        : events.filter((e) => e.columnBand !== 'full')
+      ).map((e) => e.topY),
       Infinity
     );
     const bandRank = (ev: StreamEvent): number => {
@@ -825,19 +1008,30 @@ export function reconstructPageBlocks(
         pageNumber,
         table: ev.table,
         bbox: ev.table.bbox,
+        columnCount: ev.columnBand === 'full' ? 1 : colCount,
+        columnIndex: ev.columnBand === 'right' ? 1 : 0,
+        coordinateGranularity: ev.table.bbox ? granularity : 'none',
+        fidelityStatus: ev.table.uncertainStructure ? 'estimated' : hasPdfTokens ? 'exact' : 'reconstructed',
       });
       idx += 1;
       continue;
     }
 
     if (ev.kind === 'diagram') {
+      const isLogo = isLogoAssetKind(ev.diagram.kind);
       blocks.push({
-        id: nextId('fig'),
-        kind: 'diagram',
+        id: nextId(isLogo ? 'logo' : 'fig'),
+        kind: isLogo ? 'logo' : 'diagram',
         pageNumber,
         diagram: ev.diagram,
         text: ev.diagram.caption,
         bbox: ev.diagram.bbox,
+        cropBbox: ev.diagram.bbox,
+        originalCropDataUrl: ev.diagram.originalCropDataUrl ?? ev.diagram.dataUrl,
+        columnCount: ev.columnBand === 'full' ? 1 : colCount,
+        columnIndex: ev.columnBand === 'right' ? 1 : 0,
+        coordinateGranularity: ev.diagram.bbox ? 'block' : 'none',
+        fidelityStatus: 'exact',
       });
       idx += 1;
       continue;
@@ -854,6 +1048,10 @@ export function reconstructPageBlocks(
         uncertain: ev.formula.uncertain,
         uncertainReason: ev.formula.uncertaintyReason,
         bbox: ev.formula.bbox,
+        columnCount: ev.columnBand === 'full' ? 1 : colCount,
+        columnIndex: ev.columnBand === 'right' ? 1 : 0,
+        coordinateGranularity: ev.formula.bbox ? granularity : 'none',
+        fidelityStatus: ev.formula.uncertain ? 'uncertain_crop' : hasPdfTokens ? 'exact' : 'reconstructed',
       });
       idx += 1;
       continue;
@@ -998,9 +1196,74 @@ export function reconstructPageBlocks(
       }
     }
 
+    // Helper to build visual geometry + style metadata across a group of constituent lines
+    const buildLineGroupMeta = (groupLines: SpatialTextLine[], uncertainFlag: boolean) => {
+      const gx0 = Math.min(...groupLines.map((l) => l.x0));
+      const gy0 = Math.min(...groupLines.map((l) => l.topY));
+      const gx1 = Math.max(...groupLines.map((l) => l.x1));
+      const gy1 = Math.max(...groupLines.map((l) => l.bottomY));
+      const meanH = groupLines.reduce((s, l) => s + l.avgH, 0) / Math.max(1, groupLines.length);
+      let lineSpacingSum = 0;
+      let lineSpacingCount = 0;
+      for (let li = 1; li < groupLines.length; li += 1) {
+        lineSpacingSum += Math.max(0, groupLines[li].topY - groupLines[li - 1].bottomY);
+        lineSpacingCount += 1;
+      }
+      const lineSpacingPx = lineSpacingCount > 0 ? Math.round((lineSpacingSum / lineSpacingCount) * 10) / 10 : undefined;
+      const mergedSpans: ReconstructedTextSpan[] = [];
+      for (const gl of groupLines) {
+        if (gl.spans) mergedSpans.push(...gl.spans);
+      }
+      return {
+        bbox: {
+          x: Math.round(gx0 * 10) / 10,
+          y: Math.round(gy0 * 10) / 10,
+          width: Math.round(Math.max(1, gx1 - gx0) * 10) / 10,
+          height: Math.round(Math.max(1, gy1 - gy0) * 10) / 10,
+        },
+        indentPx: Math.round(Math.max(0, groupLines[0].x0 - baseLeftX)),
+        lineSpacingPx,
+        fontSizeEstimate: Math.round(meanH * 10) / 10,
+        fontSizeConfidence: groupLines[0].fontSizeConfidence,
+        fontFamilyHint: groupLines.find((l) => l.fontFamilyHint)?.fontFamilyHint,
+        bold: groupLines.every((l) => l.bold) || (groupLines.filter((l) => l.bold).length > groupLines.length / 2) ? true : undefined,
+        italic: groupLines.filter((l) => l.italic).length > groupLines.length / 2 ? true : undefined,
+        underline: groupLines.some((l) => l.underline) ? true : undefined,
+        textColor: groupLines.find((l) => l.textColor)?.textColor,
+        columnIndex: ev.columnBand === 'right' ? 1 : 0,
+        columnCount: ev.columnBand === 'full' ? 1 : colCount,
+        spans: mergedSpans.length > 0 ? mergedSpans : undefined,
+        coordinateGranularity: granularity,
+        fidelityStatus: (uncertainFlag
+          ? 'uncertain_crop'
+          : hasPdfTokens
+            ? 'exact'
+            : 'reconstructed') as 'uncertain_crop' | 'exact' | 'reconstructed',
+      };
+    };
+
+    // 1b) Printed page numbers in top/bottom 10% margins
+    if (
+      (ln.topY <= effectiveHeight * 0.10 || ln.bottomY >= effectiveHeight * 0.90) &&
+      /^(?:[-—]\s*)?(?:page\s*)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?(?:\s*[-—])?$/i.test(trimmed)
+    ) {
+      const meta = buildLineGroupMeta([ln], false);
+      blocks.push({
+        id: nextId('pgno'),
+        kind: 'page_number',
+        pageNumber,
+        text: trimmed,
+        alignment: isCentered ? 'center' : ln.x0 >= effectiveWidth * 0.65 ? 'right' : 'left',
+        ...meta,
+      });
+      idx += 1;
+      continue;
+    }
+
     // 2) Headings & subheadings
     const headingLvl = detectHeadingLevel(trimmed, ln.avgH, medianH, isCentered);
     if (headingLvl !== null) {
+      const meta = buildLineGroupMeta([ln], false);
       blocks.push({
         id: nextId('hdg'),
         kind: headingLvl === 3 ? 'subheading' : 'heading',
@@ -1008,6 +1271,8 @@ export function reconstructPageBlocks(
         pageNumber,
         text: trimmed.replace(/^#{1,3}\s+/, ''),
         alignment: isCentered ? 'center' : 'left',
+        ...meta,
+        bold: meta.bold ?? true,
       });
       idx += 1;
       continue;
@@ -1022,6 +1287,7 @@ export function reconstructPageBlocks(
           normalizeCmp(f.rawText) === normalizeCmp(stripped) ||
           f.latex.replace(/\s+/g, '') === latex.replace(/\s+/g, '')
       );
+      const meta = buildLineGroupMeta([ln], Boolean(matchedFormula?.uncertain));
       blocks.push({
         id: nextId('math'),
         kind: 'formula',
@@ -1032,6 +1298,7 @@ export function reconstructPageBlocks(
         alignment: isCentered ? 'center' : 'left',
         uncertain: matchedFormula?.uncertain,
         uncertainReason: matchedFormula?.uncertaintyReason,
+        ...meta,
       });
       idx += 1;
       continue;
@@ -1041,6 +1308,7 @@ export function reconstructPageBlocks(
     const qMatch = trimmed.match(/^((?:Q(?:uestion)?\s*)?\d+[.)]|Question\s+(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|\d+)[:.)]?)\s+(.+)$/i);
     if (qMatch) {
       const bodyParts = [qMatch[2]];
+      const groupLines: SpatialTextLine[] = [ln];
       let qEnd = idx + 1;
       while (qEnd < events.length && events[qEnd].kind === 'line') {
         const nextEv = events[qEnd] as Extract<StreamEvent, { kind: 'line' }>;
@@ -1055,11 +1323,13 @@ export function reconstructPageBlocks(
         if (/^((?:Q(?:uestion)?\s*)?\d+[.)]|Question\s+\d+[:.)]?)\s+/i.test(nTrim)) break;
         if (/^(\([a-z0-9]{1,4}\)|[A-Ea-e][.)])\s+/.test(nTrim)) break;
         bodyParts.push(nTrim);
+        groupLines.push(nLn);
         qEnd += 1;
       }
 
       const rawQ = bodyParts.join(' ');
       const matchingUncertain = findMatchingUncertain(rawQ, uncertainSpans, ln.confidence);
+      const meta = buildLineGroupMeta(groupLines, Boolean(matchingUncertain));
       blocks.push({
         id: nextId('q'),
         kind: 'question',
@@ -1069,6 +1339,7 @@ export function reconstructPageBlocks(
         indentLevel,
         uncertain: Boolean(matchingUncertain),
         uncertainReason: matchingUncertain,
+        ...meta,
       });
       idx = qEnd;
       continue;
@@ -1078,6 +1349,7 @@ export function reconstructPageBlocks(
     const subMatch = trimmed.match(/^(\([a-z0-9]{1,4}\)|[A-Ea-e][.)]|[ivxlcdm]{1,4}[.)])\s+(.+)$/);
     if (subMatch) {
       const bodyParts = [subMatch[2]];
+      const groupLines: SpatialTextLine[] = [ln];
       let sEnd = idx + 1;
       while (sEnd < events.length && events[sEnd].kind === 'line') {
         const nextEv = events[sEnd] as Extract<StreamEvent, { kind: 'line' }>;
@@ -1092,11 +1364,13 @@ export function reconstructPageBlocks(
         if (/^((?:Q(?:uestion)?\s*)?\d+[.)]|Question\s+\d+[:.)]?)\s+/i.test(nTrim)) break;
         if (/^(\([a-z0-9]{1,4}\)|[A-Ea-e][.)]|[ivxlcdm]{1,4}[.)])\s+/.test(nTrim)) break;
         bodyParts.push(nTrim);
+        groupLines.push(nLn);
         sEnd += 1;
       }
 
       const rawSub = bodyParts.join(' ');
       const matchingUncertain = findMatchingUncertain(rawSub, uncertainSpans, ln.confidence);
+      const meta = buildLineGroupMeta(groupLines, Boolean(matchingUncertain));
       blocks.push({
         id: nextId('subq'),
         kind: 'subquestion',
@@ -1106,6 +1380,7 @@ export function reconstructPageBlocks(
         indentLevel: Math.max(1, indentLevel),
         uncertain: Boolean(matchingUncertain),
         uncertainReason: matchingUncertain,
+        ...meta,
       });
       idx = sEnd;
       continue;
@@ -1113,6 +1388,7 @@ export function reconstructPageBlocks(
 
     // 6) Paragraph lines grouped by continuous vertical spacing & matching column/indent
     const paraParts = [trimmed];
+    const groupLines: SpatialTextLine[] = [ln];
     let pEnd = idx + 1;
     let minConf = ln.confidence ?? 100;
     while (pEnd < events.length && events[pEnd].kind === 'line') {
@@ -1128,6 +1404,7 @@ export function reconstructPageBlocks(
       if (/^((?:Q(?:uestion)?\s*)?\d+[.)]|Question\s+\d+[:.)]?)\s+/i.test(nTrim)) break;
       if (/^(\([a-z0-9]{1,4}\)|[A-Ea-e][.)])\s+/.test(nTrim)) break;
       paraParts.push(nTrim);
+      groupLines.push(nLn);
       if (typeof nLn.confidence === 'number' && nLn.confidence < minConf) {
         minConf = nLn.confidence;
       }
@@ -1136,6 +1413,7 @@ export function reconstructPageBlocks(
 
     const joinedPara = paraParts.join(' ');
     const matchingUncertain = findMatchingUncertain(joinedPara, uncertainSpans, minConf);
+    const meta = buildLineGroupMeta(groupLines, Boolean(matchingUncertain));
     blocks.push({
       id: nextId('p'),
       kind: 'paragraph',
@@ -1145,50 +1423,71 @@ export function reconstructPageBlocks(
       indentLevel,
       uncertain: Boolean(matchingUncertain),
       uncertainReason: matchingUncertain,
+      ...meta,
     });
     idx = pEnd;
   }
 
-  // Attach any inline diagrams that lacked spatial bbox (or weren't placed above) near matching figure references or in sequence
+  // Attach any inline diagrams/logos that lacked spatial bbox (or weren't placed above)
   for (const diag of filteredInlineDiagrams) {
     if (placedDiagramIds.has(diag.id)) continue;
     placedDiagramIds.add(diag.id);
+    const isLogo = isLogoAssetKind(diag.kind);
     const figNumMatch = diag.caption.match(/\b(?:figure|fig\.?|diagram)\s*(\d+)/i);
     const figNeedle = figNumMatch ? new RegExp(`\\b(?:figure|fig\\.?|diagram)\\s*${figNumMatch[1]}\\b`, 'i') : null;
     const insertIdx = figNeedle
       ? blocks.findIndex((b) => b.text && figNeedle.test(b.text))
       : -1;
     const figBlock: ReconstructedBlock = {
-      id: nextId('fig'),
-      kind: 'diagram',
+      id: nextId(isLogo ? 'logo' : 'fig'),
+      kind: isLogo ? 'logo' : 'diagram',
       pageNumber,
       diagram: diag,
       text: diag.caption,
       bbox: diag.bbox,
+      cropBbox: diag.bbox,
+      originalCropDataUrl: diag.originalCropDataUrl ?? diag.dataUrl,
+      coordinateGranularity: diag.bbox ? 'block' : 'none',
+      fidelityStatus: 'exact',
     };
-    if (insertIdx >= 0) {
+    if (isLogo) {
+      blocks.unshift(figBlock);
+    } else if (insertIdx >= 0) {
       blocks.splice(insertIdx + 1, 0, figBlock);
     } else {
       blocks.push(figBlock);
     }
   }
 
-  // Running footers at bottom of page
+  // Running footers at bottom of page (preserve page_number kind without duplicating positional page numbers)
+  const existingPageNumbers = new Set(
+    blocks.filter((b) => b.kind === 'page_number').map((b) => normalizeCmp(b.text ?? ''))
+  );
   for (const f of footerLines) {
     const clean = sanitizeSingleLine(f, 140);
-    if (clean) {
-      blocks.push({
-        id: nextId('ftr'),
-        kind: 'footer',
-        pageNumber,
-        text: clean,
-        alignment: 'center',
-      });
-    }
+    if (!clean) continue;
+    const normClean = normalizeCmp(clean);
+    if (existingPageNumbers.has(normClean)) continue;
+    blocks.push({
+      id: nextId(isPrintedPageNumberText(clean) ? 'pgno' : 'ftr'),
+      kind: isPrintedPageNumberText(clean) ? 'page_number' : 'footer',
+      pageNumber,
+      text: clean,
+      alignment: 'center',
+      coordinateGranularity: granularity,
+    });
   }
 
   // Handle genuinely empty/unreadable scans honestly
   if (blocks.length === 0 && uncertainSpans.length > 0) {
+    const uBbox = uncertainSpans[0].bbox
+      ? {
+          x: uncertainSpans[0].bbox.x0,
+          y: uncertainSpans[0].bbox.y0,
+          width: Math.max(1, uncertainSpans[0].bbox.x1 - uncertainSpans[0].bbox.x0),
+          height: Math.max(1, uncertainSpans[0].bbox.y1 - uncertainSpans[0].bbox.y0),
+        }
+      : undefined;
     blocks.push({
       id: nextId('unc'),
       kind: 'uncertain',
@@ -1196,10 +1495,156 @@ export function reconstructPageBlocks(
       text: uncertainSpans[0].text,
       uncertain: true,
       uncertainReason: uncertainSpans[0].reason,
+      bbox: uBbox,
+      cropBbox: uBbox,
+      fidelityStatus: 'uncertain_crop',
+      coordinateGranularity: uBbox ? granularity : 'none',
     });
   }
 
+  // Compute sequential readingOrder and paragraphSpacingPx between adjacent blocks in the same column
+  let prevBottomByCol = new Map<number, number>();
+  for (let bi = 0; bi < blocks.length; bi += 1) {
+    const blk = blocks[bi];
+    blk.readingOrder = bi + 1;
+    if (blk.bbox) {
+      const colKey = blk.columnIndex ?? 0;
+      const prevBottom = prevBottomByCol.get(colKey);
+      if (prevBottom !== undefined && blk.bbox.y > prevBottom) {
+        blk.paragraphSpacingPx = Math.round((blk.bbox.y - prevBottom) * 10) / 10;
+      }
+      prevBottomByCol.set(colKey, blk.bbox.y + blk.bbox.height);
+    }
+  }
+
   return blocks;
+}
+
+/**
+ * Enriches Surya layout blocks with locally extracted visual assets (cropped diagrams, logos,
+ * bordered/merged tables, formulas), column inference, readingOrder, and uncertainty crops
+ * instead of replacing them blindly.
+ */
+export function enrichSuryaBlocksWithExtractedAssets(params: {
+  pageNumber: number;
+  suryaBlocks: ReconstructedBlock[];
+  tables: ExtractedTable[];
+  diagrams: ExtractedDiagramAsset[];
+  formulas: ExtractedFormula[];
+  uncertainSpans?: UncertainSpan[];
+  pageWidth?: number;
+  coordinateGranularity?: CoordinateGranularity;
+}): ReconstructedBlock[] {
+  const {
+    pageNumber,
+    suryaBlocks,
+    tables,
+    diagrams,
+    uncertainSpans = [],
+    pageWidth = 1000,
+    coordinateGranularity = 'line',
+  } = params;
+
+  const out: ReconstructedBlock[] = suryaBlocks.map((blk) => {
+    const uncReason =
+      blk.uncertainReason ??
+      (blk.text ? findMatchingUncertain(blk.text, uncertainSpans) : undefined);
+    const isUncertain = Boolean(blk.uncertain || uncReason);
+    const colMid = pageWidth * 0.5;
+    let colCount = blk.columnCount ?? 1;
+    let colIdx = blk.columnIndex ?? 0;
+    if (blk.bbox && blk.bbox.width < pageWidth * 0.54) {
+      if (blk.bbox.x + blk.bbox.width <= colMid + 20) {
+        colCount = 2;
+        colIdx = 0;
+      } else if (blk.bbox.x >= colMid - 20) {
+        colCount = 2;
+        colIdx = 1;
+      }
+    }
+    return {
+      ...blk,
+      pageNumber,
+      columnCount: colCount,
+      columnIndex: colIdx,
+      coordinateGranularity: blk.coordinateGranularity ?? (blk.bbox ? coordinateGranularity : 'none'),
+      fontSizeConfidence: blk.fontSizeConfidence ?? (blk.fontSizeEstimate ? 'estimated' : undefined),
+      uncertain: isUncertain || undefined,
+      uncertainReason: uncReason,
+      fidelityStatus: blk.fidelityStatus ?? (isUncertain ? 'uncertain_crop' : 'reconstructed'),
+    };
+  });
+
+  // Merge missing cropped diagrams/logos that aren't already represented by a Surya diagram block
+  const inlineDiagrams = diagrams.filter(isInlineFigure);
+  for (const diag of inlineDiagrams) {
+    const alreadyCovered = out.some(
+      (b) =>
+        (b.kind === 'diagram' || b.kind === 'logo') &&
+        b.bbox &&
+        diag.bbox &&
+        bboxOverlapRatio(b.bbox, diag.bbox) >= 0.35
+    );
+    if (alreadyCovered) continue;
+
+    // Replace text-only caption block if Surya rendered the diagram as caption text only
+    const overlappingPlaceholderIdx = out.findIndex(
+      (b) =>
+        b.kind === 'diagram' &&
+        !b.diagram &&
+        b.bbox &&
+        diag.bbox &&
+        bboxOverlapRatio(b.bbox, diag.bbox) >= 0.3
+    );
+    const isLogo = isLogoAssetKind(diag.kind);
+    const diagBlk: ReconstructedBlock = {
+      id: `p${pageNumber}-${isLogo ? 'logo' : 'fig'}-${diag.id}`,
+      kind: isLogo ? 'logo' : 'diagram',
+      pageNumber,
+      diagram: diag,
+      text: diag.caption,
+      bbox: diag.bbox,
+      cropBbox: diag.bbox,
+      originalCropDataUrl: diag.originalCropDataUrl ?? diag.dataUrl,
+      coordinateGranularity: diag.bbox ? 'block' : 'none',
+      fidelityStatus: 'exact',
+    };
+
+    if (overlappingPlaceholderIdx >= 0) {
+      out[overlappingPlaceholderIdx] = diagBlk;
+    } else if (diag.bbox) {
+      const insertAt = out.findIndex((b) => b.bbox && b.bbox.y > diag.bbox!.y);
+      if (insertAt >= 0) out.splice(insertAt, 0, diagBlk);
+      else out.push(diagBlk);
+    } else {
+      out.push(diagBlk);
+    }
+  }
+
+  // Merge visual bordered tables detected locally that weren't represented in Surya output
+  for (const tbl of tables.filter((t) => Boolean(t.bbox))) {
+    const covered = out.some(
+      (b) => b.kind === 'table' && b.bbox && tbl.bbox && bboxOverlapRatio(b.bbox, tbl.bbox) >= 0.35
+    );
+    if (covered) continue;
+    const tblBlk: ReconstructedBlock = {
+      id: `p${pageNumber}-tbl-${tbl.id}`,
+      kind: 'table',
+      pageNumber,
+      table: tbl,
+      bbox: tbl.bbox,
+      coordinateGranularity: tbl.bbox ? coordinateGranularity : 'none',
+      fidelityStatus: tbl.uncertainStructure ? 'estimated' : 'reconstructed',
+    };
+    const insertAt = out.findIndex((b) => b.bbox && tbl.bbox && b.bbox.y > tbl.bbox.y);
+    if (insertAt >= 0) out.splice(insertAt, 0, tblBlk);
+    else out.push(tblBlk);
+  }
+
+  for (let i = 0; i < out.length; i += 1) {
+    out[i].readingOrder = i + 1;
+  }
+  return out;
 }
 
 function findMatchingUncertain(
@@ -1501,22 +1946,29 @@ export function buildBlocksFromStructuredText(params: {
     i = pLook;
   }
 
-  // Place any inline diagrams cleanly near their matching caption reference or appended
+  // Place any inline diagrams/logos cleanly near their matching caption reference or appended
   for (const diag of inlineDiagrams) {
+    const isLogo = isLogoAssetKind(diag.kind);
     const figNumMatch = diag.caption.match(/\b(?:figure|fig\.?|diagram)\s*(\d+)/i);
     const figNeedle = figNumMatch ? new RegExp(`\\b(?:figure|fig\\.?|diagram)\\s*${figNumMatch[1]}\\b`, 'i') : null;
     const insertIdx = figNeedle
       ? blocks.findIndex((b) => b.text && figNeedle.test(b.text))
       : -1;
     const figBlock: ReconstructedBlock = {
-      id: nextId('fig'),
-      kind: 'diagram',
+      id: nextId(isLogo ? 'logo' : 'fig'),
+      kind: isLogo ? 'logo' : 'diagram',
       pageNumber,
       diagram: diag,
       text: diag.caption,
       bbox: diag.bbox,
+      cropBbox: diag.bbox,
+      originalCropDataUrl: diag.originalCropDataUrl ?? diag.dataUrl,
+      coordinateGranularity: diag.bbox ? 'block' : 'none',
+      fidelityStatus: diag.originalCropDataUrl || diag.dataUrl ? 'exact' : 'estimated',
     };
-    if (insertIdx >= 0) {
+    if (isLogo) {
+      blocks.unshift(figBlock);
+    } else if (insertIdx >= 0) {
       blocks.splice(insertIdx + 1, 0, figBlock);
     } else {
       blocks.push(figBlock);
@@ -1533,6 +1985,13 @@ export function buildBlocksFromStructuredText(params: {
         text: clean,
         alignment: 'center',
       });
+    }
+  }
+
+  for (let bi = 0; bi < blocks.length; bi += 1) {
+    blocks[bi].readingOrder = bi + 1;
+    if (!blocks[bi].coordinateGranularity) {
+      blocks[bi].coordinateGranularity = blocks[bi].bbox ? 'block' : 'none';
     }
   }
 

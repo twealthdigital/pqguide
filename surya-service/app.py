@@ -276,6 +276,23 @@ def _analyze_pages(
                 conf_pct = round(float(conf) * 100.0, 2) if isinstance(conf, (int, float)) else 91.0
                 confidences.append(conf_pct)
 
+                raw_blk_lines = getattr(blk, "lines", None) or getattr(blk, "text_lines", None) or []
+                blk_lines_payload: List[Dict[str, Any]] = []
+                for sub_ln in raw_blk_lines:
+                    sub_txt = str(getattr(sub_ln, "text", "") or "").strip()
+                    sub_bbox_raw = getattr(sub_ln, "bbox", None)
+                    if sub_txt and sub_bbox_raw is not None:
+                        sub_bbox = _normalize_bbox(sub_bbox_raw, w, h)
+                        sub_conf = getattr(sub_ln, "confidence", None)
+                        sub_conf_pct = round(float(sub_conf) * 100.0, 2) if isinstance(sub_conf, (int, float)) else conf_pct
+                        line_entry: Dict[str, Any] = {
+                            "text": sub_txt,
+                            "confidence": sub_conf_pct,
+                            "bbox": {"x0": sub_bbox["x0"], "y0": sub_bbox["y0"], "x1": sub_bbox["x1"], "y1": sub_bbox["y1"]},
+                        }
+                        lines_out.append(line_entry)
+                        blk_lines_payload.append(line_entry)
+
                 blocks_out.append({
                     "order": b_idx,
                     "label": label,
@@ -283,9 +300,10 @@ def _analyze_pages(
                     "text": parsed["plainText"],
                     "confidence": conf_pct,
                     "bbox": bbox,
+                    "lines": blk_lines_payload if blk_lines_payload else None,
                 })
 
-                if parsed["plainText"]:
+                if not blk_lines_payload and parsed["plainText"] and "\n" not in parsed["plainText"]:
                     lines_out.append({
                         "text": parsed["plainText"],
                         "confidence": conf_pct,
@@ -344,12 +362,26 @@ def _analyze_pages(
                 conf = getattr(ln, "confidence", None)
                 conf_pct = round(float(conf) * 100.0, 2) if isinstance(conf, (int, float)) else 88.0
                 bbox = _normalize_bbox(getattr(ln, "bbox", None), w, h)
+                words_payload: List[Dict[str, Any]] = []
+                for wd in getattr(ln, "words", None) or []:
+                    w_txt = str(getattr(wd, "text", "") or "").strip()
+                    w_bbox_raw = getattr(wd, "bbox", None)
+                    if w_txt and w_bbox_raw is not None:
+                        w_bbox = _normalize_bbox(w_bbox_raw, w, h)
+                        w_conf = getattr(wd, "confidence", None)
+                        w_conf_pct = round(float(w_conf) * 100.0, 2) if isinstance(w_conf, (int, float)) else conf_pct
+                        words_payload.append({
+                            "text": w_txt,
+                            "confidence": w_conf_pct,
+                            "bbox": {"x0": w_bbox["x0"], "y0": w_bbox["y0"], "x1": w_bbox["x1"], "y1": w_bbox["y1"]},
+                        })
                 if txt:
                     confidences.append(conf_pct)
                     lines_out.append({
                         "text": txt,
                         "confidence": conf_pct,
                         "bbox": {"x0": bbox["x0"], "y0": bbox["y0"], "x1": bbox["x1"], "y1": bbox["y1"]},
+                        **({"words": words_payload} if words_payload else {}),
                     })
 
             blocks_out: List[Dict[str, Any]] = []

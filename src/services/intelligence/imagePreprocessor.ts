@@ -1,5 +1,5 @@
 import jsQR from 'jsqr';
-import type { PageImageQualityMetrics } from '../../core/types';
+import type { PageImageQualityMetrics, PageShapeElement } from '../../core/types';
 
 export type PreprocessingStrategy =
   | 'clean_digital'
@@ -47,9 +47,11 @@ export interface DocumentQuadResult {
 export interface PreprocessedImageResult {
   ocrDataUrl: string;
   previewDataUrl: string;
+  originalPreviewDataUrl?: string;
   ocrBytes?: Uint8Array;
   ocrGray?: Uint8Array;
   rawRgba?: Uint8ClampedArray;
+  orientedRgba?: Uint8ClampedArray;
   rawGray?: Uint8Array;
   width: number;
   height: number;
@@ -1169,6 +1171,217 @@ export function rotateGrayscaleQuarterTurns(
   return { gray: out, width: outW, height: outH };
 }
 
+function cropRgba(
+  rgba: Uint8ClampedArray,
+  width: number,
+  box: { left: number; top: number; width: number; height: number }
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(box.width * box.height * 4);
+  for (let y = 0; y < box.height; y += 1) {
+    const srcOff = ((box.top + y) * width + box.left) * 4;
+    out.set(rgba.subarray(srcOff, srcOff + box.width * 4), y * box.width * 4);
+  }
+  return out;
+}
+
+function resizeRgbaBilinear(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  targetWidth: number,
+  targetHeight: number
+): Uint8ClampedArray {
+  if (width === targetWidth && height === targetHeight) return rgba.slice();
+  const out = new Uint8ClampedArray(targetWidth * targetHeight * 4);
+  const scaleX = width / targetWidth;
+  const scaleY = height / targetHeight;
+  for (let y = 0; y < targetHeight; y += 1) {
+    const sy = Math.min(height - 1.0001, y * scaleY);
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(height - 1, y0 + 1);
+    const fy = sy - y0;
+    const row0 = y0 * width;
+    const row1 = y1 * width;
+    const outRow = y * targetWidth;
+    for (let x = 0; x < targetWidth; x += 1) {
+      const sx = Math.min(width - 1.0001, x * scaleX);
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(width - 1, x0 + 1);
+      const fx = sx - x0;
+      const p00 = (row0 + x0) * 4;
+      const p01 = (row0 + x1) * 4;
+      const p10 = (row1 + x0) * 4;
+      const p11 = (row1 + x1) * 4;
+      const d = (outRow + x) * 4;
+      for (let c = 0; c < 3; c += 1) {
+        const topV = rgba[p00 + c] * (1 - fx) + rgba[p01 + c] * fx;
+        const botV = rgba[p10 + c] * (1 - fx) + rgba[p11 + c] * fx;
+        out[d + c] = Math.round(topV * (1 - fy) + botV * fy);
+      }
+      out[d + 3] = 255;
+    }
+  }
+  return out;
+}
+
+function rotateRgbaQuarterTurns(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  quarterTurns: 1 | 2 | 3
+): { rgba: Uint8ClampedArray; width: number; height: number } {
+  const out = new Uint8ClampedArray(width * height * 4);
+  if (quarterTurns === 2) {
+    const n = width * height;
+    for (let i = 0; i < n; i += 1) {
+      const src = (n - 1 - i) * 4;
+      const dst = i * 4;
+      out[dst] = rgba[src];
+      out[dst + 1] = rgba[src + 1];
+      out[dst + 2] = rgba[src + 2];
+      out[dst + 3] = rgba[src + 3];
+    }
+    return { rgba: out, width, height };
+  }
+  const outW = height;
+  const outH = width;
+  if (quarterTurns === 1) {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const src = (y * width + x) * 4;
+        const dst = (x * outW + (outW - 1 - y)) * 4;
+        out[dst] = rgba[src];
+        out[dst + 1] = rgba[src + 1];
+        out[dst + 2] = rgba[src + 2];
+        out[dst + 3] = rgba[src + 3];
+      }
+    }
+  } else {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const src = (y * width + x) * 4;
+        const dst = ((outH - 1 - x) * outW + y) * 4;
+        out[dst] = rgba[src];
+        out[dst + 1] = rgba[src + 1];
+        out[dst + 2] = rgba[src + 2];
+        out[dst + 3] = rgba[src + 3];
+      }
+    }
+  }
+  return { rgba: out, width: outW, height: outH };
+}
+
+function warpPerspectiveRgba(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  corners: [QuadPoint, QuadPoint, QuadPoint, QuadPoint],
+  targetWidth: number,
+  targetHeight: number,
+  fillValue = 250
+): Uint8ClampedArray {
+  const dstPts: [QuadPoint, QuadPoint, QuadPoint, QuadPoint] = [
+    { x: 0, y: 0 },
+    { x: targetWidth - 1, y: 0 },
+    { x: targetWidth - 1, y: targetHeight - 1 },
+    { x: 0, y: targetHeight - 1 },
+  ];
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const { x: u, y: v } = dstPts[i];
+    const { x, y } = corners[i];
+    A.push([u, v, 1, 0, 0, 0, -x * u, -x * v]);
+    b.push(x);
+    A.push([0, 0, 0, u, v, 1, -y * u, -y * v]);
+    b.push(y);
+  }
+  const h = solveLinearSystem8(A, b);
+  if (!h) return resizeRgbaBilinear(rgba, width, height, targetWidth, targetHeight);
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = h;
+  const out = new Uint8ClampedArray(targetWidth * targetHeight * 4);
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = fillValue;
+    out[i + 1] = fillValue;
+    out[i + 2] = fillValue;
+    out[i + 3] = 255;
+  }
+  for (let v = 0; v < targetHeight; v += 1) {
+    const outOff = v * targetWidth;
+    for (let u = 0; u < targetWidth; u += 1) {
+      const denom = h6 * u + h7 * v + 1;
+      if (Math.abs(denom) < 1e-8) continue;
+      const sx = (h0 * u + h1 * v + h2) / denom;
+      const sy = (h3 * u + h4 * v + h5) / denom;
+      if (sx < 0 || sx >= width - 1 || sy < 0 || sy >= height - 1) continue;
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const fx = sx - x0;
+      const fy = sy - y0;
+      const p00 = (y0 * width + x0) * 4;
+      const p01 = (y0 * width + x0 + 1) * 4;
+      const p10 = ((y0 + 1) * width + x0) * 4;
+      const p11 = ((y0 + 1) * width + x0 + 1) * 4;
+      const d = (outOff + u) * 4;
+      for (let c = 0; c < 3; c += 1) {
+        const topV = rgba[p00 + c] * (1 - fx) + rgba[p01 + c] * fx;
+        const botV = rgba[p10 + c] * (1 - fx) + rgba[p11 + c] * fx;
+        out[d + c] = Math.round(topV * (1 - fy) + botV * fy);
+      }
+      out[d + 3] = 255;
+    }
+  }
+  return out;
+}
+
+function rotateRgbaArbitrary(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  angleDeg: number,
+  fillValue = 245
+): Uint8ClampedArray {
+  if (Math.abs(angleDeg) < 0.25) return rgba.slice();
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cx = (width - 1) / 2;
+  const cy = (height - 1) / 2;
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = fillValue;
+    out[i + 1] = fillValue;
+    out[i + 2] = fillValue;
+    out[i + 3] = 255;
+  }
+  for (let y = 0; y < height; y += 1) {
+    const dy = y - cy;
+    const outOff = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const dx = x - cx;
+      const sx = cos * dx + sin * dy + cx;
+      const sy = -sin * dx + cos * dy + cy;
+      if (sx < 0 || sx >= width - 1 || sy < 0 || sy >= height - 1) continue;
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const fx = sx - x0;
+      const fy = sy - y0;
+      const p00 = (y0 * width + x0) * 4;
+      const p01 = (y0 * width + x0 + 1) * 4;
+      const p10 = ((y0 + 1) * width + x0) * 4;
+      const p11 = ((y0 + 1) * width + x0 + 1) * 4;
+      const d = (outOff + x) * 4;
+      for (let c = 0; c < 3; c += 1) {
+        const topV = rgba[p00 + c] * (1 - fx) + rgba[p01 + c] * fx;
+        const botV = rgba[p10 + c] * (1 - fx) + rgba[p11 + c] * fx;
+        out[d + c] = Math.round(topV * (1 - fy) + botV * fy);
+      }
+      out[d + 3] = 255;
+    }
+  }
+  return out;
+}
+
 /** 3x3 Unsharp mask enhancement that sharpens text strokes without heavy ringing. */
 export function applyUnsharpMask(
   gray: Uint8Array,
@@ -1558,6 +1771,7 @@ export async function preprocessImageForOcr(input: {
   let height = 0;
   let gray: Uint8Array;
   let rawRgba: Uint8ClampedArray | undefined;
+  let orientedRgba: Uint8ClampedArray | undefined;
   let rawGrayCopy: Uint8Array | undefined;
   let qrMatches: string[] = [];
 
@@ -1566,6 +1780,7 @@ export async function preprocessImageForOcr(input: {
   height = decoded.height;
   gray = decoded.gray;
   rawRgba = decoded.rgba;
+  orientedRgba = decoded.rgba.slice();
   rawGrayCopy = decoded.gray.slice();
   qrMatches = decoded.qrMatches;
 
@@ -1574,6 +1789,9 @@ export async function preprocessImageForOcr(input: {
   const appliedSteps: string[] = [];
 
   if (input.quarterTurns && input.quarterTurns > 0) {
+    if (orientedRgba) {
+      orientedRgba = rotateRgbaQuarterTurns(orientedRgba, width, height, input.quarterTurns).rgba;
+    }
     const rot = rotateGrayscaleQuarterTurns(gray, width, height, input.quarterTurns);
     gray = rot.gray;
     width = rot.width;
@@ -1594,6 +1812,17 @@ export async function preprocessImageForOcr(input: {
   let quadCorners: [QuadPoint, QuadPoint, QuadPoint, QuadPoint] | undefined;
   const quad = detectDocumentQuad(gray, width, height);
   if (quad.detected) {
+    if (orientedRgba) {
+      orientedRgba = warpPerspectiveRgba(
+        orientedRgba,
+        width,
+        height,
+        quad.corners,
+        quad.targetWidth,
+        quad.targetHeight,
+        250
+      );
+    }
     const warped = warpPerspectiveGrayscale(
       gray,
       width,
@@ -1612,6 +1841,9 @@ export async function preprocessImageForOcr(input: {
   } else {
     const cropBox = detectDocumentCropBox(gray, width, height);
     if (cropBox.cropped) {
+      if (orientedRgba) {
+        orientedRgba = cropRgba(orientedRgba, width, cropBox);
+      }
       const cropped = cropGrayscale(gray, width, height, cropBox);
       gray = cropped.gray;
       width = cropped.width;
@@ -1649,11 +1881,18 @@ export async function preprocessImageForOcr(input: {
   let targetWidth = width;
   let targetHeight = height;
   if (width < 1500) {
-    const scaleFactor = Math.min(4.5, 2200 / Math.max(1, width));
-    targetWidth = Math.min(maxAllowedWidth, Math.round(width * scaleFactor));
-    targetHeight = Math.min(maxAllowedHeight, Math.round(height * scaleFactor));
-    if (targetWidth > width) {
-      appliedSteps.push(`upscale_${(targetWidth / width).toFixed(1)}x`);
+    const scaleFactor = Math.min(
+      4.5,
+      2200 / Math.max(1, width),
+      maxAllowedWidth / Math.max(1, width),
+      maxAllowedHeight / Math.max(1, height)
+    );
+    if (scaleFactor > 1.01) {
+      targetWidth = Math.max(width, Math.round(width * scaleFactor));
+      targetHeight = Math.max(height, Math.round(height * scaleFactor));
+      if (targetWidth > width || targetHeight > height) {
+        appliedSteps.push(`upscale_${(targetWidth / width).toFixed(1)}x`);
+      }
     }
   } else if (width > maxAllowedWidth || height > maxAllowedHeight) {
     const down = Math.min(maxAllowedWidth / width, maxAllowedHeight / height);
@@ -1664,6 +1903,19 @@ export async function preprocessImageForOcr(input: {
 
   const sharpFn = await getNodeSharp();
   if (targetWidth !== width || targetHeight !== height) {
+    if (orientedRgba) {
+      if (sharpFn) {
+        const resRgba = await sharpFn(Buffer.from(orientedRgba), {
+          raw: { width, height, channels: 4 },
+        })
+          .resize({ width: targetWidth, height: targetHeight, kernel: 'lanczos3' })
+          .raw()
+          .toBuffer();
+        orientedRgba = new Uint8ClampedArray(resRgba.buffer, resRgba.byteOffset, resRgba.byteLength);
+      } else {
+        orientedRgba = resizeRgbaBilinear(orientedRgba, width, height, targetWidth, targetHeight);
+      }
+    }
     if (sharpFn) {
       const resized = await sharpFn(Buffer.from(gray), {
         raw: { width, height, channels: 1 },
@@ -1692,6 +1944,15 @@ export async function preprocessImageForOcr(input: {
 
   // 4. Deskew tilted lines on the upscaled canvas to keep thin strokes crisp
   if (Math.abs(skewDeg) >= 0.5) {
+    if (orientedRgba) {
+      orientedRgba = rotateRgbaArbitrary(
+        orientedRgba,
+        width,
+        height,
+        -skewDeg,
+        Math.min(250, Math.max(200, qualityMetrics.medianIntensity))
+      );
+    }
     const deskewed = rotateGrayscaleArbitrary(
       gray,
       width,
@@ -1736,10 +1997,11 @@ export async function preprocessImageForOcr(input: {
     previewGray = ocrGray;
   }
 
-  // 7. Encode PNG lossless for OCR & compact preview JPEG (<= 1280px wide) for storage/UI
+  // 7. Encode PNG lossless for OCR & compact preview JPEG (<= 1280px wide) + un-binarized oriented original scan preview
   let ocrDataUrl: string;
   let ocrBytes: Uint8Array;
   let previewDataUrl: string;
+  let originalPreviewDataUrl: string | undefined;
 
   const previewTargetW = Math.min(1280, width);
   const previewTargetH = Math.max(1, Math.round((height * previewTargetW) / Math.max(1, width)));
@@ -1761,6 +2023,16 @@ export async function preprocessImageForOcr(input: {
       .jpeg({ quality: 86, mozjpeg: true })
       .toBuffer();
     previewDataUrl = uint8ToBase64DataUrl(new Uint8Array(prevBuf), 'image/jpeg');
+
+    if (orientedRgba) {
+      const origBuf = await sharpFn(Buffer.from(orientedRgba), {
+        raw: { width, height, channels: 4 },
+      })
+        .resize({ width: previewTargetW, height: previewTargetH })
+        .jpeg({ quality: 88, mozjpeg: true })
+        .toBuffer();
+      originalPreviewDataUrl = uint8ToBase64DataUrl(new Uint8Array(origBuf), 'image/jpeg');
+    }
   } else {
     const ocrEnc = await encodeGrayBrowser(ocrGray, width, height, 'image/png');
     ocrDataUrl = ocrEnc.dataUrl;
@@ -1777,14 +2049,37 @@ export async function preprocessImageForOcr(input: {
       0.86
     );
     previewDataUrl = prevEnc.dataUrl;
+
+    if (orientedRgba && typeof document !== 'undefined') {
+      const c = document.createElement('canvas');
+      c.width = width;
+      c.height = height;
+      const cctx = c.getContext('2d');
+      if (cctx) {
+        const imgData = cctx.createImageData(width, height);
+        imgData.data.set(orientedRgba);
+        cctx.putImageData(imgData, 0, 0);
+        if (previewTargetW < width) {
+          const sc = document.createElement('canvas');
+          sc.width = previewTargetW;
+          sc.height = previewTargetH;
+          sc.getContext('2d')?.drawImage(c, 0, 0, previewTargetW, previewTargetH);
+          originalPreviewDataUrl = sc.toDataURL('image/jpeg', 0.88);
+        } else {
+          originalPreviewDataUrl = c.toDataURL('image/jpeg', 0.88);
+        }
+      }
+    }
   }
 
   return {
     ocrDataUrl,
     previewDataUrl,
+    originalPreviewDataUrl: originalPreviewDataUrl || previewDataUrl,
     ocrBytes,
     ocrGray,
     rawRgba,
+    orientedRgba,
     rawGray: rawGrayCopy,
     width,
     height,
@@ -1798,4 +2093,216 @@ export async function preprocessImageForOcr(input: {
     perspectiveCorrected,
     quadCorners,
   };
+}
+
+/**
+ * Crops a rectangular visual region from an aligned RGBA (preferred for color fidelity)
+ * or grayscale image buffer into a crisp PNG data URL.
+ */
+export async function cropImageRegionToPngDataUrl(input: {
+  gray?: Uint8Array;
+  rgba?: Uint8ClampedArray;
+  width: number;
+  height: number;
+  bbox: { x: number; y: number; width: number; height: number };
+  paddingPx?: number;
+}): Promise<string | undefined> {
+  const pad = input.paddingPx ?? 4;
+  const x0 = Math.max(0, Math.floor(input.bbox.x - pad));
+  const y0 = Math.max(0, Math.floor(input.bbox.y - pad));
+  const x1 = Math.min(input.width, Math.ceil(input.bbox.x + input.bbox.width + pad));
+  const y1 = Math.min(input.height, Math.ceil(input.bbox.y + input.bbox.height + pad));
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw < 4 || ch < 4) return undefined;
+
+  const sharpFn = await getNodeSharp();
+  if (input.rgba && input.rgba.length === input.width * input.height * 4) {
+    const cropped = cropRgba(input.rgba, input.width, { left: x0, top: y0, width: cw, height: ch });
+    if (sharpFn) {
+      const buf = await sharpFn(Buffer.from(cropped), {
+        raw: { width: cw, height: ch, channels: 4 },
+      })
+        .png({ compressionLevel: 6 })
+        .toBuffer();
+      return uint8ToBase64DataUrl(new Uint8Array(buf), 'image/png');
+    }
+    if (typeof document !== 'undefined') {
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      const ctx = c.getContext('2d');
+      if (!ctx) return undefined;
+      const imgData = ctx.createImageData(cw, ch);
+      imgData.data.set(cropped);
+      ctx.putImageData(imgData, 0, 0);
+      return c.toDataURL('image/png');
+    }
+    return undefined;
+  }
+
+  if (input.gray && input.gray.length === input.width * input.height) {
+    const cropped = cropGrayscale(input.gray, input.width, input.height, {
+      left: x0,
+      top: y0,
+      width: cw,
+      height: ch,
+    });
+    const enc = await encodeGrayToPngDataUrl(cropped.gray, cw, ch);
+    return enc.dataUrl;
+  }
+  return undefined;
+}
+
+/**
+ * Detects non-table geometric horizontal rules, double rules, and vertical column dividers
+ * from a binary/clean grayscale page so visual separators are faithfully preserved.
+ */
+export function detectGeometricRulesAndBorders(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  excludeBboxes: Array<{ x: number; y: number; width: number; height: number }> = []
+): PageShapeElement[] {
+  if (width < 120 || height < 120 || gray.length < width * height) return [];
+  const shapes: PageShapeElement[] = [];
+  const darkThresh = 148;
+  const marginX = Math.max(8, Math.round(width * 0.02));
+  const marginY = Math.max(8, Math.round(height * 0.015));
+
+  const overlapsExcluded = (bx: number, by: number, bw: number, bh: number): boolean => {
+    for (const ex of excludeBboxes) {
+      const ox = Math.min(bx + bw, ex.x + ex.width + 6) - Math.max(bx, ex.x - 6);
+      const oy = Math.min(by + bh, ex.y + ex.height + 6) - Math.max(by, ex.y - 6);
+      if (ox > 0 && oy > 0) return true;
+    }
+    return false;
+  };
+
+  // Horizontal rules (single or twin divider lines spanning >= 18% of width, 1..9px thick)
+  const minHRun = Math.max(80, Math.round(width * 0.18));
+  const rawHRuns: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (let y = marginY; y < height - marginY; y += 1) {
+    let runStart = -1;
+    const rowOff = y * width;
+    for (let x = marginX; x < width - marginX; x += 1) {
+      const isDark = gray[rowOff + x] < darkThresh;
+      if (isDark) {
+        if (runStart < 0) runStart = x;
+      } else if (runStart >= 0) {
+        const len = x - runStart;
+        if (len >= minHRun) {
+          rawHRuns.push({ x: runStart, y, w: len, h: 1 });
+        }
+        runStart = -1;
+      }
+    }
+    if (runStart >= 0) {
+      const len = width - marginX - runStart;
+      if (len >= minHRun) rawHRuns.push({ x: runStart, y, w: len, h: 1 });
+    }
+  }
+
+  // Merge adjacent scanlines into clean horizontal rules
+  const mergedH: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (const r of rawHRuns) {
+    const prev = mergedH[mergedH.length - 1];
+    if (
+      prev &&
+      r.y - (prev.y + prev.h) <= 2 &&
+      Math.min(prev.x + prev.w, r.x + r.w) - Math.max(prev.x, r.x) > Math.min(prev.w, r.w) * 0.7
+    ) {
+      const nx0 = Math.min(prev.x, r.x);
+      const nx1 = Math.max(prev.x + prev.w, r.x + r.w);
+      prev.x = nx0;
+      prev.w = nx1 - nx0;
+      prev.h = r.y - prev.y + 1;
+    } else {
+      mergedH.push({ ...r });
+    }
+  }
+
+  // Filter out thick filled bars (> 10px) & table overlaps, and merge close pairs into double_rule
+  const validH = mergedH.filter((r) => r.h <= 10 && !overlapsExcluded(r.x, r.y, r.w, r.h));
+  for (let i = 0; i < validH.length; i += 1) {
+    const cur = validH[i];
+    const nxt = validH[i + 1];
+    if (
+      nxt &&
+      nxt.y - (cur.y + cur.h) >= 2 &&
+      nxt.y - (cur.y + cur.h) <= 14 &&
+      Math.abs(cur.x - nxt.x) < 25 &&
+      Math.abs(cur.w - nxt.w) < 40
+    ) {
+      shapes.push({
+        id: `shape-drule-${shapes.length + 1}`,
+        kind: 'double_rule',
+        bbox: {
+          x: Math.min(cur.x, nxt.x),
+          y: cur.y,
+          width: Math.max(cur.w, nxt.w),
+          height: nxt.y + nxt.h - cur.y,
+        },
+        strokeWidth: Math.max(1, Math.min(3, cur.h)),
+      });
+      i += 1;
+    } else {
+      shapes.push({
+        id: `shape-hline-${shapes.length + 1}`,
+        kind: 'hline',
+        bbox: { x: cur.x, y: cur.y, width: cur.w, height: Math.max(1, cur.h) },
+        strokeWidth: Math.max(1, Math.min(4, cur.h)),
+      });
+    }
+  }
+
+  // Vertical column / margin rules spanning >= 16% of page height
+  const minVRun = Math.max(90, Math.round(height * 0.16));
+  const rawVRuns: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (let x = marginX; x < width - marginX; x += 2) {
+    let runStart = -1;
+    for (let y = marginY; y < height - marginY; y += 1) {
+      const isDark = gray[y * width + x] < darkThresh;
+      if (isDark) {
+        if (runStart < 0) runStart = y;
+      } else if (runStart >= 0) {
+        const len = y - runStart;
+        if (len >= minVRun) rawVRuns.push({ x, y: runStart, w: 2, h: len });
+        runStart = -1;
+      }
+    }
+    if (runStart >= 0) {
+      const len = height - marginY - runStart;
+      if (len >= minVRun) rawVRuns.push({ x, y: runStart, w: 2, h: len });
+    }
+  }
+  const mergedV: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (const r of rawVRuns) {
+    const prev = mergedV[mergedV.length - 1];
+    if (
+      prev &&
+      r.x - (prev.x + prev.w) <= 3 &&
+      Math.min(prev.y + prev.h, r.y + r.h) - Math.max(prev.y, r.y) > Math.min(prev.h, r.h) * 0.75
+    ) {
+      const ny0 = Math.min(prev.y, r.y);
+      const ny1 = Math.max(prev.y + prev.h, r.y + r.h);
+      prev.w = r.x - prev.x + r.w;
+      prev.y = ny0;
+      prev.h = ny1 - ny0;
+    } else {
+      mergedV.push({ ...r });
+    }
+  }
+  for (const v of mergedV) {
+    if (v.w <= 10 && !overlapsExcluded(v.x, v.y, v.w, v.h)) {
+      shapes.push({
+        id: `shape-vline-${shapes.length + 1}`,
+        kind: 'vline',
+        bbox: { x: v.x, y: v.y, width: Math.max(1, v.w), height: v.h },
+        strokeWidth: Math.max(1, Math.min(4, v.w)),
+      });
+    }
+  }
+
+  return shapes.slice(0, 40);
 }

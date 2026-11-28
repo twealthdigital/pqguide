@@ -1,5 +1,5 @@
 import type { ExtractedTable, MergedTableCellSpan } from '../../core/types';
-import type { OcrWordBox } from './ocrEngine';
+import type { OcrLineBox, OcrWordBox } from './ocrEngine';
 
 export function toTableMarkdown(
   headers: string[],
@@ -147,8 +147,9 @@ export function extractBorderedTablesFromGrayscale(input: {
   height: number;
   pageNumber: number;
   wordBoxes?: OcrWordBox[];
+  lineBoxes?: OcrLineBox[];
 }): ExtractedTable[] {
-  const { gray, width, height, pageNumber, wordBoxes } = input;
+  const { gray, width, height, pageNumber, wordBoxes, lineBoxes } = input;
   if (width < 140 || height < 140 || gray.length < width * height) {
     return [];
   }
@@ -378,7 +379,32 @@ export function extractBorderedTablesFromGrayscale(input: {
           .sort((a, b) => a.midY - b.midY)
           .flatMap((ln) => ln.words.sort((a, b) => a.x0 - b.x0));
 
-        const cellText = cellWords.map((w) => w.text).join(' ').trim();
+        let cellText = cellWords.map((w) => w.text).join(' ').trim();
+        if (!cellText && (!wordBoxes || wordBoxes.length === 0) && lineBoxes && lineBoxes.length > 0) {
+          const matchingLines = lineBoxes
+            .filter((ln) => {
+              const cy = (ln.y0 + ln.y1) * 0.5;
+              return cy >= yTop + 1 && cy <= yBot - 1 && ln.x1 >= xLeft + 2 && ln.x0 <= xRight - 2;
+            })
+            .sort((a, b) => a.y0 - b.y0);
+          const lineFragments: string[] = [];
+          for (const ln of matchingLines) {
+            if (ln.x0 >= xLeft - 6 && ln.x1 <= xRight + 6) {
+              lineFragments.push(ln.text.trim());
+            } else {
+              // Line box spans multiple table columns: extract substring overlapping this physical cell's X boundaries
+              const lnW = Math.max(1, ln.x1 - ln.x0);
+              const tLen = ln.text.length;
+              const sFrac = Math.max(0, Math.min(1, (xLeft - ln.x0) / lnW));
+              const eFrac = Math.max(0, Math.min(1, (xRight - ln.x0) / lnW));
+              const sIdx = Math.floor(sFrac * tLen);
+              const eIdx = Math.ceil(eFrac * tLen);
+              const slice = ln.text.slice(sIdx, eIdx).replace(/^\s*\|+|\|+\s*$/g, '').trim();
+              if (slice) lineFragments.push(slice);
+            }
+          }
+          cellText = lineFragments.join(' ').trim();
+        }
         grid[r][c] = cellText;
 
         if (cSpan === 1 && r > 0 && cellWords.length > 0) {
@@ -428,8 +454,9 @@ export function extractBorderedTablesFromGrayscale(input: {
 
     // Check for optional explicit caption directly above the table box (within 46px)
     let caption: string | undefined;
-    if (wordBoxes && wordBoxes.length > 0) {
-      const aboveWords = wordBoxes
+    const captionTokens = wordBoxes && wordBoxes.length > 0 ? wordBoxes : lineBoxes;
+    if (captionTokens && captionTokens.length > 0) {
+      const aboveWords = captionTokens
         .filter((w) => w.y1 <= bandMinY && bandMinY - w.y1 <= 46 && w.x1 >= minX - 20 && w.x0 <= maxX + 20)
         .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
       if (aboveWords.length > 0) {

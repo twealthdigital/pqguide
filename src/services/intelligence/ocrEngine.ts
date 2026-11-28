@@ -14,6 +14,7 @@
 import { PSM, createWorker } from 'tesseract.js';
 import { sanitizePlainText } from '../../core/security';
 import type {
+  CoordinateGranularity,
   ExtractedFormula,
   ExtractedTable,
   ReconstructedBlock,
@@ -96,6 +97,9 @@ export interface OcrWordBox {
   y1: number;
   lineY0: number;
   lineY1: number;
+  bold?: boolean;
+  italic?: boolean;
+  pointSize?: number;
 }
 
 export interface OcrLineBox {
@@ -126,6 +130,7 @@ export interface OcrExecutionResult {
   uncertainSpans: UncertainSpan[];
   wordBoxes?: OcrWordBox[];
   lineBoxes?: OcrLineBox[];
+  coordinateGranularity?: CoordinateGranularity;
   perspectiveCorrected?: boolean;
   suryaBlocks?: ReconstructedBlock[];
   suryaEquations?: ExtractedFormula[];
@@ -438,6 +443,10 @@ interface TesseractLineNode {
     text?: string;
     confidence?: number;
     bbox?: { x0: number; y0: number; x1: number; y1: number };
+    is_bold?: boolean;
+    is_italic?: boolean;
+    pointsize?: number;
+    font_name?: string;
   }>;
 }
 
@@ -536,6 +545,9 @@ function analyzeBlocksAndOrder(
               y1,
               lineY0,
               lineY1,
+              bold: typeof w.is_bold === 'boolean' ? w.is_bold : undefined,
+              italic: typeof w.is_italic === 'boolean' ? w.is_italic : undefined,
+              pointSize: typeof w.pointsize === 'number' && w.pointsize > 0 ? w.pointsize : undefined,
             });
             if (x1 > maxX) maxX = x1;
           }
@@ -617,11 +629,23 @@ function analyzeBlocksAndOrder(
     // Only treat as 2-column prose layout if columns contain multi-word prose lines (not short table cells)
     const looksLikeProseColumns = avgWordsLeft >= 3.8 || avgWordsRight >= 3.8;
 
+    const colTopY = Math.min(
+      ...leftLines.map((l) => l.bbox?.y0 ?? Infinity),
+      ...rightLines.map((l) => l.bbox?.y0 ?? Infinity)
+    );
+    const colBottomY = Math.max(
+      ...leftLines.map((l) => l.bbox?.y1 ?? 0),
+      ...rightLines.map((l) => l.bbox?.y1 ?? 0)
+    );
+    const topFull = fullLines.filter((l) => (l.bbox?.y1 ?? 0) <= colTopY + 8);
+    const bottomFull = fullLines.filter((l) => (l.bbox?.y0 ?? 0) >= colBottomY - 8);
+    const midFull = fullLines.filter((l) => !topFull.includes(l) && !bottomFull.includes(l));
+
     if (
       looksLikeProseColumns &&
       leftLines.length >= 4 &&
       rightLines.length >= 4 &&
-      fullLines.length <= Math.min(leftLines.length, rightLines.length) * 0.5
+      midFull.length <= Math.max(2, Math.floor(Math.min(leftLines.length, rightLines.length) * 0.45))
     ) {
       const sortByY = (arr: TesseractLineNode[]) =>
         arr
@@ -630,18 +654,6 @@ function analyzeBlocksAndOrder(
           .map((l) => (l.text ?? '').trim())
           .filter(Boolean)
           .join('\n');
-
-      const colTopY = Math.min(
-        ...leftLines.map((l) => l.bbox?.y0 ?? Infinity),
-        ...rightLines.map((l) => l.bbox?.y0 ?? Infinity)
-      );
-      const colBottomY = Math.max(
-        ...leftLines.map((l) => l.bbox?.y1 ?? 0),
-        ...rightLines.map((l) => l.bbox?.y1 ?? 0)
-      );
-      const topFull = fullLines.filter((l) => (l.bbox?.y1 ?? 0) <= colTopY + 8);
-      const bottomFull = fullLines.filter((l) => (l.bbox?.y0 ?? 0) >= colBottomY - 8);
-      const midFull = fullLines.filter((l) => !topFull.includes(l) && !bottomFull.includes(l));
 
       const rebuilt = [
         sortByY(topFull),
@@ -1063,6 +1075,7 @@ export async function recognizeWithTesseractPool(
       ocrEngineUsed: 'tesseract',
       visionFallbackUsed: false,
       uncertainSpans: [],
+      coordinateGranularity: 'none',
       perspectiveCorrected: basePrep.perspectiveCorrected,
     };
   }
@@ -1138,6 +1151,15 @@ export async function recognizeWithTesseractPool(
                 uncertainSpans: uncertain,
                 wordBoxes: suryaPage.wordBoxes,
                 lineBoxes: suryaPage.lineBoxes,
+                coordinateGranularity:
+                  suryaPage.coordinateGranularity ??
+                  (suryaPage.wordBoxes.length > 0
+                    ? 'word'
+                    : suryaPage.lineBoxes.length > 0
+                      ? 'line'
+                      : suryaPage.blocks.some((b) => b.bbox)
+                        ? 'block'
+                        : 'none'),
                 perspectiveCorrected: basePrep?.perspectiveCorrected,
                 suryaBlocks,
                 suryaEquations,
@@ -1156,6 +1178,8 @@ export async function recognizeWithTesseractPool(
             });
             const tessScore = scoreOcrCandidate(tessCross.text, tessCross.confidence);
             const preferSurya = suryaScore.score >= tessScore.score - 4;
+            const activeWords = preferSurya ? suryaPage.wordBoxes : tessCross.wordBoxes;
+            const activeLines = preferSurya ? suryaPage.lineBoxes : tessCross.lineBoxes;
             return {
               text: preferSurya ? cleanedSurya : tessCross.text,
               confidence: Math.round((suryaPage.confidence + tessCross.confidence) / 2),
@@ -1167,8 +1191,16 @@ export async function recognizeWithTesseractPool(
               ocrEngineUsed: 'hybrid_surya_tesseract',
               visionFallbackUsed: false,
               uncertainSpans: uncertain,
-              wordBoxes: preferSurya ? suryaPage.wordBoxes : tessCross.wordBoxes,
-              lineBoxes: preferSurya ? suryaPage.lineBoxes : tessCross.lineBoxes,
+              wordBoxes: activeWords,
+              lineBoxes: activeLines,
+              coordinateGranularity:
+                preferSurya && suryaPage.coordinateGranularity
+                  ? suryaPage.coordinateGranularity
+                  : activeWords.length > 0
+                    ? 'word'
+                    : activeLines.length > 0
+                      ? 'line'
+                      : 'none',
               perspectiveCorrected: basePrep?.perspectiveCorrected,
               suryaBlocks,
               suryaEquations,
@@ -1285,11 +1317,11 @@ export async function recognizeWithTesseractPool(
   if (
     !input.skipPreprocessing &&
     (bestScore.validWords < 10 ||
-      bestScore.score < 38 ||
-      (best.confidence > 0 && best.confidence < 45 && bestScore.validWords < 45)) &&
+      bestScore.score < 42 ||
+      (best.confidence > 0 && best.confidence < 64 && bestScore.validWords < 28)) &&
     !input.signal?.aborted
   ) {
-    for (const turns of [2, 1, 3] as const) {
+    for (const turns of [2, 3, 1] as const) {
       if (input.signal?.aborted) break;
       try {
         const rotPrep = await preprocessImageForOcr({
@@ -1308,15 +1340,15 @@ export async function recognizeWithTesseractPool(
         });
         const rotScore = scoreOcrCandidate(rotRes.text, rotRes.confidence);
         if (
-          rotScore.score > bestScore.score + 12 ||
-          (rotScore.validWords >= bestScore.validWords + 5 && rotScore.score > bestScore.score + 6)
+          rotScore.score > bestScore.score + 10 ||
+          (rotScore.validWords >= bestScore.validWords + 4 && rotScore.score > bestScore.score + 5)
         ) {
           best = rotRes;
           bestScore = rotScore;
           basePrep = rotPrep;
           bestOrientation = (turns * 90) as 90 | 180 | 270;
           bestPsm = `PSM.AUTO(rot${bestOrientation})`;
-          if (rotScore.validWords >= 18) break;
+          if (rotScore.validWords >= 18 && rotRes.confidence >= 68) break;
         }
       } catch {
         // Continue testing remaining orientations
@@ -1448,6 +1480,12 @@ export async function recognizeWithTesseractPool(
     uncertainSpans,
     wordBoxes: best.wordBoxes,
     lineBoxes: best.lineBoxes,
+    coordinateGranularity:
+      best.wordBoxes.length > 0
+        ? 'word'
+        : best.lineBoxes.length > 0
+          ? 'line'
+          : 'none',
     perspectiveCorrected: basePrep?.perspectiveCorrected,
     suryaBlocks,
     suryaEquations,

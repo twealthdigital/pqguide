@@ -104,7 +104,46 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
     assert.equal(normalized.tables.length, 1);
     assert.deepEqual(normalized.tables[0]?.headers, ['x', 'f(x)']);
     assert.ok(normalized.uncertainSpans.length >= 1, 'Low-confidence block must be flagged uncertain');
-    assert.ok(normalized.wordBoxes.length >= 5);
+    assert.equal(normalized.coordinateGranularity, 'line');
+    assert.equal(normalized.wordBoxes.length, 0, 'Must never fabricate proportional word coordinates when provider returns only line boxes');
+    assert.ok(normalized.lineBoxes.length >= 2, 'Genuine line-level coordinates must be preserved');
+
+    const wordNormalized = normalizeSuryaPagePayload({
+      pageNumber: 1,
+      width: 1200,
+      height: 1600,
+      blocks: [
+        {
+          order: 0,
+          label: 'Text',
+          html: '<p>Evaluate <b>carefully</b> using <i>x</i><sup>2</sup> + <u>y</u>.</p>',
+          text: 'Evaluate carefully using x2 + y.',
+          confidence: 0.96,
+          bbox: [90, 120, 760, 165],
+        },
+      ],
+      lines: [
+        {
+          text: 'Evaluate carefully using x2 + y.',
+          confidence: 0.96,
+          bbox: [90, 120, 760, 165],
+          words: [
+            { text: 'Evaluate', confidence: 0.97, bbox: [90, 122, 210, 160] },
+            { text: 'carefully', confidence: 0.96, bbox: [220, 122, 355, 160] },
+          ],
+        },
+      ],
+    });
+    assert.equal(wordNormalized.coordinateGranularity, 'word');
+    assert.equal(wordNormalized.wordBoxes.length, 2);
+    assert.equal(wordNormalized.wordBoxes[0]?.x0, 90);
+    assert.equal(wordNormalized.wordBoxes[0]?.y0, 122);
+    assert.equal(wordNormalized.wordBoxes[0]?.x1, 210);
+    assert.equal(wordNormalized.wordBoxes[0]?.y1, 160);
+    assert.ok(wordNormalized.blocks[0]?.spans?.some((s) => s.bold && s.text.includes('carefully')));
+    assert.ok(wordNormalized.blocks[0]?.spans?.some((s) => s.italic && s.text.includes('x')));
+    assert.ok(wordNormalized.blocks[0]?.spans?.some((s) => s.superscript && s.text.includes('2')));
+    assert.ok(wordNormalized.blocks[0]?.spans?.some((s) => s.underline && s.text.includes('y')));
   });
 
   test('2. Server Surya HTTP, Datalab API, capabilities, and TrOCR handwriting endpoints work cleanly', async () => {

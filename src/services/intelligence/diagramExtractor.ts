@@ -3,9 +3,10 @@ import type {
   DiagramNodeItem,
   DiagramSemanticType,
   ExtractedDiagramAsset,
+  PageShapeElement,
   VectorDiagramScene,
 } from '../../core/types';
-import { encodeGrayToPngDataUrl } from './imagePreprocessor';
+import { cropImageRegionToPngDataUrl, encodeGrayToPngDataUrl } from './imagePreprocessor';
 
 export interface PdfTextTokenLike {
   str: string;
@@ -117,6 +118,174 @@ function finalizePath(
     isAxisAligned,
     hasCurve,
   };
+}
+
+export function extractPdfVectorShapes(params: {
+  opList: { fnArray: number[]; argsArray: unknown[][] };
+  OPS: Record<string, number>;
+  pageWidth: number;
+  pageHeight: number;
+}): PageShapeElement[] {
+  const { opList, OPS, pageWidth, pageHeight } = params;
+  if (!opList || !Array.isArray(opList.fnArray) || opList.fnArray.length === 0) return [];
+
+  let ctm: Matrix6 = [1, 0, 0, 1, 0, 0];
+  let isDashed = false;
+  const stack: Array<{ ctm: Matrix6; isDashed: boolean }> = [];
+  let activeSubpaths: Array<{ points: Array<[number, number]>; closed: boolean; hasCurve: boolean }> = [];
+  let currentSubpath: { points: Array<[number, number]>; closed: boolean; hasCurve: boolean } | null = null;
+  const rawShapes: PageShapeElement[] = [];
+
+  const pushOp = (op: number, args: number[], offset: number): number => {
+    if (op === OPS.moveTo) {
+      const pt = transformPoint(ctm, args[offset], args[offset + 1], pageHeight);
+      if (Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+        currentSubpath = { points: [pt], closed: false, hasCurve: false };
+        activeSubpaths.push(currentSubpath);
+      }
+      return offset + 2;
+    }
+    if (op === OPS.lineTo) {
+      if (currentSubpath) {
+        currentSubpath.points.push(transformPoint(ctm, args[offset], args[offset + 1], pageHeight));
+      }
+      return offset + 2;
+    }
+    if (op === OPS.rectangle) {
+      const rx = args[offset];
+      const ry = args[offset + 1];
+      const rw = args[offset + 2];
+      const rh = args[offset + 3];
+      if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw) && Number.isFinite(rh)) {
+        const p0 = transformPoint(ctm, rx, ry, pageHeight);
+        const p1 = transformPoint(ctm, rx + rw, ry, pageHeight);
+        const p2 = transformPoint(ctm, rx + rw, ry + rh, pageHeight);
+        const p3 = transformPoint(ctm, rx, ry + rh, pageHeight);
+        currentSubpath = { points: [p0, p1, p2, p3, p0], closed: true, hasCurve: false };
+        activeSubpaths.push(currentSubpath);
+      }
+      return offset + 4;
+    }
+    return offset;
+  };
+
+  const flush = (paintedFill: boolean, paintedStroke: boolean) => {
+    if (paintedFill || paintedStroke) {
+      for (const sp of activeSubpaths) {
+        const fin = finalizePath(sp.points, sp.closed, isDashed, paintedFill && !paintedStroke, sp.hasCurve);
+        if (!fin) continue;
+        const w = fin.maxX - fin.minX;
+        const h = fin.maxY - fin.minY;
+        if (w > pageWidth * 0.9 && h > pageHeight * 0.9) continue;
+        if (w >= Math.max(60, pageWidth * 0.16) && h <= 4.5) {
+          rawShapes.push({
+            id: `pdf-hline-${rawShapes.length + 1}`,
+            kind: 'hline',
+            bbox: { x: fin.minX, y: fin.minY, width: w, height: Math.max(1, h) },
+            strokeWidth: Math.max(0.75, Math.min(3, h || 1)),
+            dashed: isDashed || undefined,
+          });
+        } else if (h >= Math.max(70, pageHeight * 0.14) && w <= 4.5) {
+          rawShapes.push({
+            id: `pdf-vline-${rawShapes.length + 1}`,
+            kind: 'vline',
+            bbox: { x: fin.minX, y: fin.minY, width: Math.max(1, w), height: h },
+            strokeWidth: Math.max(0.75, Math.min(3, w || 1)),
+            dashed: isDashed || undefined,
+          });
+        }
+      }
+    }
+    activeSubpaths = [];
+    currentSubpath = null;
+  };
+
+  for (let i = 0; i < opList.fnArray.length; i += 1) {
+    const fn = opList.fnArray[i];
+    const args = opList.argsArray[i] ?? [];
+    if (fn === OPS.save) stack.push({ ctm: [...ctm] as Matrix6, isDashed });
+    else if (fn === OPS.restore) {
+      const prev = stack.pop();
+      if (prev) {
+        ctm = prev.ctm;
+        isDashed = prev.isDashed;
+      }
+    } else if (fn === OPS.transform && args.length >= 6) {
+      ctm = multiplyMatrix(ctm, [
+        Number(args[0]) || 0,
+        Number(args[1]) || 0,
+        Number(args[2]) || 0,
+        Number(args[3]) || 0,
+        Number(args[4]) || 0,
+        Number(args[5]) || 0,
+      ]);
+    } else if (fn === OPS.setDash) {
+      isDashed = Array.isArray(args[0]) && args[0].length > 0;
+    } else if (fn === OPS.constructPath && typeof args[0] === 'number') {
+      const buffers = Array.isArray(args[1])
+        ? args[1]
+        : args[1] && ArrayBuffer.isView(args[1])
+          ? [args[1]]
+          : [];
+      for (const b of buffers) {
+        const arr = b as ArrayLike<number>;
+        let k = 0;
+        while (k < arr.length) {
+          const drawOp = arr[k++];
+          if (drawOp === 0) k = pushOp(OPS.moveTo, arr as unknown as number[], k);
+          else if (drawOp === 1) k = pushOp(OPS.lineTo, arr as unknown as number[], k);
+          else if (drawOp === 2) k += 6;
+          else if (drawOp === 3) k += 4;
+          else if (drawOp === 4) {
+            const tail = activeSubpaths[activeSubpaths.length - 1];
+            if (tail) tail.closed = true;
+          } else break;
+        }
+      }
+      flush(
+        args[0] === OPS.fill || args[0] === OPS.eoFill || args[0] === OPS.fillStroke || args[0] === OPS.eoFillStroke,
+        args[0] === OPS.stroke || args[0] === OPS.closeStroke || args[0] === OPS.fillStroke || args[0] === OPS.eoFillStroke
+      );
+    } else if (fn === OPS.moveTo || fn === OPS.lineTo || fn === OPS.rectangle) {
+      pushOp(fn, args.map(Number), 0);
+    } else if (fn === OPS.stroke || fn === OPS.closeStroke) flush(false, true);
+    else if (fn === OPS.fill || fn === OPS.eoFill) flush(true, false);
+    else if (fn === OPS.fillStroke || fn === OPS.eoFillStroke || fn === OPS.closeFillStroke) flush(true, true);
+    else if (fn === OPS.endPath) flush(false, false);
+  }
+
+  // Merge paired close horizontal rules into `double_rule`
+  rawShapes.sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
+  const merged: PageShapeElement[] = [];
+  for (let i = 0; i < rawShapes.length; i += 1) {
+    const cur = rawShapes[i];
+    const nxt = rawShapes[i + 1];
+    if (
+      cur.kind === 'hline' &&
+      nxt &&
+      nxt.kind === 'hline' &&
+      nxt.bbox.y - cur.bbox.y >= 1.5 &&
+      nxt.bbox.y - cur.bbox.y <= 6 &&
+      Math.abs(cur.bbox.x - nxt.bbox.x) < 12 &&
+      Math.abs(cur.bbox.width - nxt.bbox.width) < 18
+    ) {
+      merged.push({
+        id: `pdf-drule-${merged.length + 1}`,
+        kind: 'double_rule',
+        bbox: {
+          x: Math.min(cur.bbox.x, nxt.bbox.x),
+          y: cur.bbox.y,
+          width: Math.max(cur.bbox.width, nxt.bbox.width),
+          height: nxt.bbox.y - cur.bbox.y + nxt.bbox.height,
+        },
+        strokeWidth: cur.strokeWidth,
+      });
+      i += 1;
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged.slice(0, 40);
 }
 
 /**
@@ -940,16 +1109,19 @@ function completeAndCrispShapeRegion(
  */
 export async function extractRasterDiagramsFromGrayscale(params: {
   gray: Uint8Array;
+  rgba?: Uint8ClampedArray;
   width: number;
   height: number;
   pageNumber: number;
   maxFigures?: number;
   wordBoxes?: Array<{ text: string; x0: number; y0: number; x1: number; y1: number }>;
+  lineBoxes?: Array<{ text: string; x0: number; y0: number; x1: number; y1: number }>;
   ocrText?: string;
   excludeBboxes?: Array<{ x: number; y: number; width: number; height: number }>;
 }): Promise<ExtractedDiagramAsset[]> {
-  const { gray, width, height, pageNumber, maxFigures = 4, wordBoxes, ocrText, excludeBboxes } = params;
+  const { gray, rgba, width, height, pageNumber, maxFigures = 5, wordBoxes, lineBoxes, ocrText, excludeBboxes } = params;
   if (width < 120 || height < 120 || gray.length < width * height) return [];
+  const labelTokens = wordBoxes && wordBoxes.length > 0 ? wordBoxes : lineBoxes;
 
   const overlapsExcluded = (bx: number, by: number, bw: number, bh: number): boolean => {
     if (!excludeBboxes || excludeBboxes.length === 0) return false;
@@ -1032,6 +1204,7 @@ export async function extractRasterDiagramsFromGrayscale(params: {
     maxX: number;
     maxY: number;
     area: number;
+    isHeaderLogo?: boolean;
   }
   const rawComps: CompBox[] = [];
   const queue = new Int32Array(aw * ah);
@@ -1078,21 +1251,45 @@ export async function extractRasterDiagramsFromGrayscale(params: {
     rawComps.push({ minX, minY, maxX, maxY, area });
   }
 
-  // Filter for real 2D drawn shapes/figures (exclude small text glyphs, page frames, thin horizontal rules)
+  // Filter for real 2D drawn shapes/figures and compact institutional header logos/crests
   const figureBoxes: CompBox[] = [];
   for (const c of rawComps) {
     const cw = c.maxX - c.minX + 1;
     const ch = c.maxY - c.minY + 1;
-    if (cw < Math.max(26, aw * 0.08) || ch < Math.max(22, ah * 0.045)) continue;
     if (cw > aw * 0.88 && ch > ah * 0.88) continue;
     if ((ch <= 4 && cw > aw * 0.22) || (cw <= 4 && ch > ah * 0.22)) continue;
     const fillRatio = c.area / (cw * ch);
-    // Line drawings / geometric diagrams have 0.015..0.68 ink occupancy inside bounding box
-    if (fillRatio < 0.015 || fillRatio > 0.68) continue;
     const fullW = (c.maxX - c.minX + 1) / scale;
     const fullH = (c.maxY - c.minY + 1) / scale;
+    const isTopHeaderBand = c.minY <= ah * 0.24;
+    const aspect = cw / Math.max(1, ch);
+    const isCompactHeaderEmblem =
+      isTopHeaderBand &&
+      cw >= 14 &&
+      ch >= 14 &&
+      cw <= aw * 0.28 &&
+      ch <= ah * 0.18 &&
+      aspect >= 0.45 &&
+      aspect <= 2.4 &&
+      fillRatio >= 0.08 &&
+      fillRatio <= 0.88 &&
+      !(labelTokens ?? []).some((t) => {
+        const tx0 = t.x0 * scale;
+        const tx1 = t.x1 * scale;
+        const ty0 = t.y0 * scale;
+        const ty1 = t.y1 * scale;
+        return tx1 >= c.minX && tx0 <= c.maxX && ty1 >= c.minY && ty0 <= c.maxY && t.text.trim().length > 2;
+      });
+
+    const isDiagramComp =
+      cw >= Math.max(26, aw * 0.08) &&
+      ch >= Math.max(22, ah * 0.045) &&
+      fillRatio >= 0.015 &&
+      fillRatio <= 0.68;
+
+    if (!isDiagramComp && !isCompactHeaderEmblem) continue;
     if (overlapsExcluded(c.minX / scale, c.minY / scale, fullW, fullH)) continue;
-    figureBoxes.push({ ...c });
+    figureBoxes.push({ ...c, isHeaderLogo: isCompactHeaderEmblem && !isDiagramComp });
   }
 
   if (figureBoxes.length === 0) return [];
@@ -1100,6 +1297,7 @@ export async function extractRasterDiagramsFromGrayscale(params: {
   // Attach nearby small label components (e.g. A, B, C, theta) within 14px on analysis scale
   const labelPad = 14;
   for (const fig of figureBoxes) {
+    if (fig.isHeaderLogo) continue;
     for (const c of rawComps) {
       const cw = c.maxX - c.minX + 1;
       const ch = c.maxY - c.minY + 1;
@@ -1137,6 +1335,7 @@ export async function extractRasterDiagramsFromGrayscale(params: {
           a.maxX = Math.max(a.maxX, b.maxX);
           a.maxY = Math.max(a.maxY, b.maxY);
           a.area += b.area;
+          a.isHeaderLogo = Boolean(a.isHeaderLogo && b.isHeaderLogo);
           figureBoxes.splice(j, 1);
           merged = true;
           break;
@@ -1146,36 +1345,47 @@ export async function extractRasterDiagramsFromGrayscale(params: {
     }
   }
 
-  // Sort top-to-bottom and encode crisp stroke-completed PNG crops + raw original reference crop
+  // Sort top-to-bottom and encode crisp PNG crops + original RGBA/raw crop reference
   figureBoxes.sort((a, b) => a.minY - b.minY || a.minX - b.minX);
   const outDiagrams: ExtractedDiagramAsset[] = [];
 
   for (const box of figureBoxes) {
     if (outDiagrams.length >= maxFigures) break;
-    const padPx = Math.max(16, Math.round(width * 0.015));
+    const padPx = box.isHeaderLogo ? 8 : Math.max(16, Math.round(width * 0.015));
     const rx0 = Math.max(0, Math.floor(box.minX / scale) - padPx);
     const ry0 = Math.max(0, Math.floor(box.minY / scale) - padPx);
     const rx1 = Math.min(width - 1, Math.ceil(box.maxX / scale) + padPx);
     const ry1 = Math.min(height - 1, Math.ceil(box.maxY / scale) + padPx);
     const cropW = rx1 - rx0 + 1;
     const cropH = ry1 - ry0 + 1;
-    if (cropW < 40 || cropH < 32) continue;
+    if (cropW < 28 || cropH < 28) continue;
     if (overlapsExcluded(rx0, ry0, cropW, cropH)) continue;
 
-    // Preserve unedited original crop reference
+    const diagBbox = { x: rx0, y: ry0, width: cropW, height: cropH };
+    const colorOrigUrl = rgba && rgba.length === width * height * 4
+      ? await cropImageRegionToPngDataUrl({ rgba, gray, width, height, bbox: diagBbox, paddingPx: 0 })
+      : undefined;
+
+    // Preserve unedited original grayscale fallback crop if RGBA is unavailable
     const rawCrop = new Uint8Array(cropW * cropH);
     for (let y = 0; y < cropH; y += 1) {
       const srcOff = (ry0 + y) * width + rx0;
       rawCrop.set(gray.subarray(srcOff, srcOff + cropW), y * cropW);
     }
 
-    const cleanCrop = completeAndCrispShapeRegion(gray, width, rx0, ry0, cropW, cropH);
-    const [encoded, origEncoded] = await Promise.all([
-      encodeGrayToPngDataUrl(cleanCrop, cropW, cropH),
-      encodeGrayToPngDataUrl(rawCrop, cropW, cropH),
+    const cleanCrop = box.isHeaderLogo
+      ? rawCrop
+      : completeAndCrispShapeRegion(gray, width, rx0, ry0, cropW, cropH);
+    const [encoded, origGrayEncoded] = await Promise.all([
+      colorOrigUrl && box.isHeaderLogo
+        ? Promise.resolve({ dataUrl: colorOrigUrl })
+        : encodeGrayToPngDataUrl(cleanCrop, cropW, cropH),
+      colorOrigUrl
+        ? Promise.resolve({ dataUrl: colorOrigUrl })
+        : encodeGrayToPngDataUrl(rawCrop, cropW, cropH),
     ]);
 
-    const insideLabels = (wordBoxes ?? [])
+    const insideLabels = (labelTokens ?? [])
       .filter((w) => {
         const cx = (w.x0 + w.x1) / 2;
         const cy = (w.y0 + w.y1) / 2;
@@ -1184,10 +1394,12 @@ export async function extractRasterDiagramsFromGrayscale(params: {
       .map((w) => w.text.trim())
       .filter(Boolean);
 
-    const extractedMeasurements = extractMeasurementsFromStrings([
-      ...insideLabels,
-      ...(ocrText ? [ocrText] : []),
-    ]);
+    const extractedMeasurements = box.isHeaderLogo
+      ? []
+      : extractMeasurementsFromStrings([
+          ...insideLabels,
+          ...(ocrText ? [ocrText] : []),
+        ]);
 
     const diagramType = classifyDiagramTypeFromSignals({
       joinedLabels: [...insideLabels, ocrText ?? ''].join(' '),
@@ -1201,20 +1413,22 @@ export async function extractRasterDiagramsFromGrayscale(params: {
       totalPaths: 4,
     });
 
-    const diagBbox = { x: rx0, y: ry0, width: cropW, height: cropH };
-    const detectedCaption = wordBoxes
-      ? detectFigureCaptionFromTokens(wordBoxes, diagBbox)
-      : undefined;
+    const detectedCaption =
+      !box.isHeaderLogo && labelTokens
+        ? detectFigureCaptionFromTokens(labelTokens, diagBbox)
+        : undefined;
 
     outDiagrams.push({
-      id: `fig-${pageNumber}-${outDiagrams.length + 1}`,
+      id: `${box.isHeaderLogo ? 'logo' : 'fig'}-${pageNumber}-${outDiagrams.length + 1}`,
       pageNumber,
-      caption: detectedCaption || `Diagram ${outDiagrams.length + 1}`,
-      kind: diagramType === 'math_graph' ? 'chart' : 'diagram',
-      diagramType,
+      caption: box.isHeaderLogo
+        ? 'Institutional Emblem / Logo'
+        : detectedCaption || `Diagram ${outDiagrams.length + 1}`,
+      kind: box.isHeaderLogo ? 'logo' : diagramType === 'math_graph' ? 'chart' : 'diagram',
+      diagramType: box.isHeaderLogo ? 'general_diagram' : diagramType,
       mimeType: 'image/png',
       dataUrl: encoded.dataUrl,
-      originalCropDataUrl: origEncoded.dataUrl,
+      originalCropDataUrl: origGrayEncoded.dataUrl,
       width: cropW,
       height: cropH,
       bbox: diagBbox,

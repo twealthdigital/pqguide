@@ -6,10 +6,12 @@ import {
   MAX_SCANNER_FILE_BYTES,
 } from '../src/services/intelligence/fileSecurity.ts';
 import type {
+  CoordinateGranularity,
   ExtractedFormula,
   ExtractedTable,
   ReconstructedBlock,
   ReconstructedBlockKind,
+  ReconstructedTextSpan,
   UncertainSpan,
 } from '../src/core/types.ts';
 import type { OcrLineBox, OcrWordBox } from '../src/services/intelligence/ocrEngine.ts';
@@ -29,6 +31,12 @@ export interface SuryaRawBbox {
   y1?: number;
 }
 
+export interface SuryaRawWord {
+  text?: string;
+  confidence?: number;
+  bbox?: SuryaRawBbox | [number, number, number, number];
+}
+
 export interface SuryaRawBlock {
   order?: number;
   label?: string;
@@ -36,12 +44,15 @@ export interface SuryaRawBlock {
   text?: string;
   confidence?: number;
   bbox?: SuryaRawBbox | [number, number, number, number];
+  lines?: SuryaRawLine[];
+  words?: SuryaRawWord[];
 }
 
 export interface SuryaRawLine {
   text?: string;
   confidence?: number;
   bbox?: SuryaRawBbox | [number, number, number, number];
+  words?: SuryaRawWord[];
 }
 
 export interface SuryaRawEquation {
@@ -68,6 +79,7 @@ export interface SuryaRawPagePayload {
   confidence?: number;
   blocks?: SuryaRawBlock[];
   lines?: SuryaRawLine[];
+  words?: SuryaRawWord[];
   equations?: SuryaRawEquation[];
   tables?: SuryaRawTable[];
 }
@@ -78,6 +90,7 @@ export interface NormalizedSuryaPage {
   height: number;
   text: string;
   confidence: number;
+  coordinateGranularity: CoordinateGranularity;
   blocks: ReconstructedBlock[];
   lineBoxes: OcrLineBox[];
   wordBoxes: OcrWordBox[];
@@ -253,10 +266,68 @@ function stripBasicHtmlToText(html: string): string {
     .trim();
 }
 
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
+
+function parseInlineHtmlSpans(html: string, confidencePct?: number): ReconstructedTextSpan[] {
+  if (!html || !/<(?:b|strong|i|em|u|sup|sub|h[1-6])\b/i.test(html)) {
+    return [];
+  }
+  const normalized = html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+  const tokenRe = /(<\/?(?:b|strong|i|em|u|sup|sub|h[1-6])[^>]*>)|([^<]+)/gi;
+  const spans: ReconstructedTextSpan[] = [];
+  let boldDepth = 0;
+  let italicDepth = 0;
+  let underlineDepth = 0;
+  let supDepth = 0;
+  let subDepth = 0;
+
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(normalized)) !== null) {
+    if (m[1]) {
+      const tag = m[1].toLowerCase();
+      if (/^<(?:b|strong|h[1-6])\b/.test(tag)) boldDepth += 1;
+      else if (/^<\/(?:b|strong|h[1-6])>/.test(tag)) boldDepth = Math.max(0, boldDepth - 1);
+      else if (/^<(?:i|em)\b/.test(tag)) italicDepth += 1;
+      else if (/^<\/(?:i|em)>/.test(tag)) italicDepth = Math.max(0, italicDepth - 1);
+      else if (/^<u\b/.test(tag)) underlineDepth += 1;
+      else if (/^<\/u>/.test(tag)) underlineDepth = Math.max(0, underlineDepth - 1);
+      else if (/^<sup\b/.test(tag)) supDepth += 1;
+      else if (/^<\/sup>/.test(tag)) supDepth = Math.max(0, supDepth - 1);
+      else if (/^<sub\b/.test(tag)) subDepth += 1;
+      else if (/^<\/sub>/.test(tag)) subDepth = Math.max(0, subDepth - 1);
+    } else if (m[2]) {
+      const text = decodeHtmlEntities(m[2]).replace(/[ \t]+/g, ' ');
+      if (!text.trim() && spans.length === 0) continue;
+      if (text) {
+        spans.push({
+          text,
+          bold: boldDepth > 0 || undefined,
+          italic: italicDepth > 0 || undefined,
+          underline: underlineDepth > 0 || undefined,
+          superscript: supDepth > 0 || undefined,
+          subscript: subDepth > 0 || undefined,
+          confidence: confidencePct,
+        });
+      }
+    }
+  }
+  return spans;
+}
+
 function mapSuryaLabelToBlockKind(label: string, text: string): ReconstructedBlockKind {
   const norm = label.toLowerCase();
-  if (norm.includes('pageheader') || norm === 'header') return 'header';
-  if (norm.includes('pagefooter') || norm === 'footer') return 'footer';
+  if (norm.includes('pageheader') || norm === 'header' || norm === 'page-header') return 'header';
+  if (norm.includes('pagefooter') || norm === 'footer' || norm === 'page-footer') return 'footer';
   if (norm.includes('sectionheader') || norm.includes('title')) return 'heading';
   if (norm.includes('caption') || norm.includes('subheading')) return 'subheading';
   if (norm.includes('table')) return 'table';
@@ -453,15 +524,32 @@ export function normalizeSuryaPagePayload(
       });
     }
 
+    const spans = parseInlineHtmlSpans(html, confPct);
+    const totalSpanChars = spans.reduce((s, sp) => s + sp.text.trim().length, 0);
+    const boldChars = spans.filter((s) => s.bold).reduce((s, sp) => s + sp.text.trim().length, 0);
+    const italicChars = spans.filter((s) => s.italic).reduce((s, sp) => s + sp.text.trim().length, 0);
+    const underlineChars = spans.filter((s) => s.underline).reduce((s, sp) => s + sp.text.trim().length, 0);
+    const estLineCount = Math.max(1, plain.split('\n').length);
+    const estLineH = box.height / estLineCount;
+    const fontSizeEstimate = Math.max(9, Math.min(48, Math.round(estLineH * 0.72)));
+
     blocks.push({
       id: `surya-blk-p${pageNumber}-${idx + 1}`,
       kind,
       pageNumber,
+      readingOrder: typeof blk.order === 'number' ? blk.order : idx + 1,
       text: attachedTable?.markdown || plain,
       headingLevel: kind === 'heading' ? 1 : kind === 'subheading' ? 2 : undefined,
+      bold: kind === 'heading' || (totalSpanChars > 0 && boldChars / totalSpanChars >= 0.6) || undefined,
+      italic: (totalSpanChars > 0 && italicChars / totalSpanChars >= 0.6) || undefined,
+      underline: (totalSpanChars > 0 && underlineChars / totalSpanChars >= 0.6) || undefined,
+      fontSizeEstimate,
+      fontSizeConfidence: 'estimated',
+      spans: spans.length > 0 ? spans : undefined,
       table: attachedTable,
       uncertain: confPct < 58,
       uncertainReason: confPct < 58 ? `Low Surya recognition confidence (${confPct}%)` : undefined,
+      fidelityStatus: confPct < 58 ? 'uncertain_crop' : 'reconstructed',
       bbox: { x: box.x, y: box.y, width: box.width, height: box.height },
     });
 
@@ -472,7 +560,14 @@ export function normalizeSuryaPagePayload(
     }
   }
 
-  const lineBoxes: OcrLineBox[] = (rawPage.lines ?? [])
+  // Gather genuine lines either from top-level `rawPage.lines` or nested `blocks[].lines`.
+  const rawLinesCollected: SuryaRawLine[] = [
+    ...(rawPage.lines ?? []),
+    ...sortedRawBlocks.flatMap((b) => b.lines ?? []),
+  ];
+
+  const lineBoxes: OcrLineBox[] = rawLinesCollected
+    .filter((ln) => ln.bbox !== undefined)
     .map((ln) => {
       const box = normalizeBoxCoords(ln.bbox, width, height);
       const conf =
@@ -499,26 +594,66 @@ export function normalizeSuryaPagePayload(
     })
     .filter((l) => l.text.length > 0);
 
+  // Extract genuine provider-supplied word boxes ONLY when the OCR provider returns real word coordinates.
+  // NEVER fabricate word bounding boxes by proportionally dividing line width by character count.
   const wordBoxes: OcrWordBox[] = [];
-  for (const lb of lineBoxes) {
-    const words = lb.text.split(/\s+/).filter(Boolean);
-    const totalChars = Math.max(1, words.reduce((s, w) => s + w.length, 0));
-    const lineW = Math.max(1, lb.x1 - lb.x0);
-    let cursorX = lb.x0;
-    for (const w of words) {
-      const wWidth = Math.max(2, Math.round((w.length / totalChars) * lineW));
-      wordBoxes.push({
-        text: w,
-        confidence: lb.confidence,
-        x0: cursorX,
-        y0: lb.y0,
-        x1: Math.min(lb.x1, cursorX + wWidth),
-        y1: lb.y1,
-        lineY0: lb.y0,
-        lineY1: lb.y1,
-      });
-      cursorX = Math.min(lb.x1, cursorX + wWidth + 3);
+  const pushGenuineWord = (w: SuryaRawWord, fallbackLineBox?: { y0: number; y1: number }, fallbackConf = 90) => {
+    const wt = (w.text ?? '').trim();
+    if (!wt || !w.bbox) return;
+    const box = normalizeBoxCoords(w.bbox, width, height);
+    if (box.x1 <= box.x0 || box.y1 <= box.y0) return;
+    const conf =
+      typeof w.confidence === 'number'
+        ? Math.max(0, Math.min(100, w.confidence <= 1 ? Math.round(w.confidence * 100) : Math.round(w.confidence)))
+        : fallbackConf;
+    wordBoxes.push({
+      text: wt,
+      confidence: conf,
+      x0: box.x0,
+      y0: box.y0,
+      x1: box.x1,
+      y1: box.y1,
+      lineY0: fallbackLineBox?.y0 ?? box.y0,
+      lineY1: fallbackLineBox?.y1 ?? box.y1,
+    });
+  };
+
+  for (const w of rawPage.words ?? []) {
+    pushGenuineWord(w);
+  }
+  for (const ln of rawLinesCollected) {
+    if (!Array.isArray(ln.words) || ln.words.length === 0) continue;
+    const lbox = ln.bbox ? normalizeBoxCoords(ln.bbox, width, height) : undefined;
+    const lconf =
+      typeof ln.confidence === 'number'
+        ? Math.max(0, Math.min(100, ln.confidence <= 1 ? Math.round(ln.confidence * 100) : Math.round(ln.confidence)))
+        : 90;
+    for (const w of ln.words) {
+      pushGenuineWord(w, lbox ? { y0: lbox.y0, y1: lbox.y1 } : undefined, lconf);
     }
+  }
+  for (const blk of sortedRawBlocks) {
+    if (!Array.isArray(blk.words) || blk.words.length === 0) continue;
+    const bconf =
+      typeof blk.confidence === 'number'
+        ? Math.max(0, Math.min(100, blk.confidence <= 1 ? Math.round(blk.confidence * 100) : Math.round(blk.confidence)))
+        : 90;
+    for (const w of blk.words) {
+      pushGenuineWord(w, undefined, bconf);
+    }
+  }
+
+  const coordinateGranularity: CoordinateGranularity =
+    wordBoxes.length > 0
+      ? 'word'
+      : lineBoxes.length > 0
+        ? 'line'
+        : sortedRawBlocks.some((b) => b.bbox !== undefined)
+          ? 'block'
+          : 'none';
+
+  for (const blk of blocks) {
+    blk.coordinateGranularity = coordinateGranularity;
   }
 
   const combinedText = (
@@ -549,6 +684,7 @@ export function normalizeSuryaPagePayload(
     height,
     text: combinedText,
     confidence: computedConf,
+    coordinateGranularity,
     blocks,
     lineBoxes,
     wordBoxes,

@@ -802,10 +802,12 @@ class ArchiveRepository {
       session: sanitizeIdentifier(doc.session, 20) || '2024/2025',
       originalFileName: sanitizeSingleLine(doc.originalFileName, 180) || 'upload.pdf',
       scannedPagePreviewUrl: sanitizeSafeUrl(doc.scannedPagePreviewUrl),
-      extractedText: sanitizePlainText(doc.extractedText, 8000),
+      extractedText: sanitizePlainText(doc.extractedText, 40_000),
       questions: doc.questions
         .map((q) => sanitizeSingleLine(q, 1000))
         .filter(Boolean),
+      reconstructedPages: doc.reconstructedPages?.map((pg) => this.sanitizePageForStudent(pg)),
+      academicStructure: doc.academicStructure,
       uploadedBy: sanitizeSingleLine(actor.fullName, 120),
       uploadedById: actor.id,
       uploadedAt: doc.uploadedAt || new Date().toISOString(),
@@ -1039,9 +1041,12 @@ class ArchiveRepository {
         ? sanitizeSingleLine(material.originalFileName, 180)
         : undefined,
       extractedText: material.extractedText
-        ? sanitizePlainText(material.extractedText, 8000)
+        ? sanitizePlainText(material.extractedText, 40_000)
         : undefined,
       attachmentPreviewUrl: sanitizeSafeUrl(material.attachmentPreviewUrl),
+      reconstructedPages: material.reconstructedPages?.map((pg) =>
+        this.sanitizePageForStudent(pg)
+      ),
       status: material.status === 'draft' ? 'draft' : 'published',
       uploadedBy: sanitizeSingleLine(actor.fullName, 120),
       uploadedAt: material.uploadedAt || new Date().toISOString(),
@@ -2811,7 +2816,10 @@ class ArchiveRepository {
   ): DocumentDestination {
     const wantsPastQuestion =
       preferred === 'past_question' || (preferred === 'auto' && doc.category === 'past_question');
-    if (wantsPastQuestion && extractQuestionsFromText(doc.extractedText).length > 0) {
+    const hasQuestions =
+      extractQuestionsFromText(doc.extractedText).length > 0 ||
+      (doc.academicStructure?.questions.length ?? 0) > 0;
+    if (wantsPastQuestion && hasQuestions) {
       return 'past_question';
     }
     return 'study_material';
@@ -2853,8 +2861,11 @@ class ArchiveRepository {
       rows: t.rows,
       rowHeaders: t.rowHeaders,
       columnAlignments: t.columnAlignments,
+      borderStyle: t.borderStyle,
       mergedCells: t.mergedCells,
       hasMergedCells: t.hasMergedCells,
+      continuedFromPage: t.continuedFromPage,
+      continuesOnPage: t.continuesOnPage,
       bbox: t.bbox,
     });
 
@@ -2867,6 +2878,7 @@ class ArchiveRepository {
       kind: d.kind,
       mimeType: d.mimeType,
       dataUrl: sanitizeSafeUrl(d.dataUrl),
+      originalCropDataUrl: sanitizeSafeUrl(d.originalCropDataUrl),
       vectorScene: d.vectorScene,
       width: d.width,
       height: d.height,
@@ -2890,20 +2902,51 @@ class ArchiveRepository {
       const cleanKind = blk.kind === 'uncertain' ? 'paragraph' : blk.kind;
       const matchedTable = blk.table ? sanitizeTable(blk.table) : undefined;
       const matchedDiagram = blk.diagram ? sanitizeDiagram(blk.diagram) : undefined;
+      const cleanSpans = blk.spans?.map((sp) => ({
+        text: sp.text,
+        bold: sp.bold,
+        italic: sp.italic,
+        underline: sp.underline,
+        superscript: sp.superscript,
+        subscript: sp.subscript,
+        fontSize: sp.fontSize,
+        fontSizeConfidence: sp.fontSizeConfidence,
+        fontFamilyHint: sp.fontFamilyHint,
+        color: sp.color,
+        bbox: sp.bbox,
+      }));
 
       return {
         id: blk.id,
         kind: cleanKind,
         pageNumber: blk.pageNumber,
+        readingOrder: blk.readingOrder,
         text: blk.text,
         label: blk.label,
         headingLevel: blk.headingLevel,
         alignment: blk.alignment,
         indentLevel: blk.indentLevel,
+        indentPx: blk.indentPx,
+        lineSpacingPx: blk.lineSpacingPx,
+        paragraphSpacingPx: blk.paragraphSpacingPx,
+        fontSizeEstimate: blk.fontSizeEstimate,
+        fontSizeConfidence: blk.fontSizeConfidence,
+        fontFamilyHint: blk.fontFamilyHint,
+        bold: blk.bold,
+        italic: blk.italic,
+        underline: blk.underline,
+        textColor: blk.textColor,
+        columnIndex: blk.columnIndex,
+        columnCount: blk.columnCount,
+        spans: cleanSpans,
         latex: blk.latex,
         displayMode: blk.displayMode,
         table: matchedTable,
         diagram: matchedDiagram,
+        fidelityStatus: blk.fidelityStatus,
+        originalCropDataUrl: sanitizeSafeUrl(blk.originalCropDataUrl),
+        cropBbox: blk.cropBbox,
+        coordinateGranularity: blk.coordinateGranularity,
         bbox: blk.bbox,
       };
     };
@@ -2915,11 +2958,22 @@ class ArchiveRepository {
       charCount: page.charCount,
       ocrApplied: false,
       ocrConfidence: null,
+      processingStatus: page.processingStatus,
+      pageWidth: page.pageWidth,
+      pageHeight: page.pageHeight,
+      sourcePageWidth: page.sourcePageWidth,
+      sourcePageHeight: page.sourcePageHeight,
+      pageRotationDeg: page.pageRotationDeg,
+      coordinateGranularity: page.coordinateGranularity,
+      columnCount: page.columnCount,
+      renderedPreviewUrl: sanitizeSafeUrl(page.renderedPreviewUrl),
+      originalPageImageUrl: sanitizeSafeUrl(page.originalPageImageUrl),
       headerLines: page.headerLines,
       footerLines: page.footerLines,
       diagrams: cleanDiagrams,
       tables: cleanTables,
       formulas: cleanFormulas,
+      shapes: page.shapes,
       blocks: (page.blocks ?? []).map(sanitizeBlock),
       warnings: [],
     };
@@ -2927,7 +2981,16 @@ class ArchiveRepository {
 
   private syncPastQuestionEntry(doc: AcademicDocumentRecord, shouldPublish: boolean): void {
     const catalogId = `pqdoc-${doc.id}`;
-    const questions = shouldPublish ? extractQuestionsFromText(doc.extractedText) : [];
+    const rawQuestions = shouldPublish ? extractQuestionsFromText(doc.extractedText) : [];
+    const fallbackStructuredQuestions =
+      shouldPublish && rawQuestions.length === 0 && doc.academicStructure?.questions.length
+        ? doc.academicStructure.questions.map((q) => {
+            const subParts = q.subquestions.map((s) => `${s.label} ${s.text}`).join(' ');
+            const optParts = q.options.map((o) => `(${o.label}) ${o.text}`).join(' ');
+            return [`Q${q.questionNumber}. ${q.stem}`, subParts, optParts].filter(Boolean).join(' ');
+          })
+        : [];
+    const questions = rawQuestions.length > 0 ? rawQuestions : fallbackStructuredQuestions;
     const existing = this.state.documents.find((d) => d.id === catalogId);
     if (!shouldPublish && !existing) return;
 
@@ -2956,6 +3019,7 @@ class ArchiveRepository {
       extractedText: sanitizePlainText(doc.extractedText, 40_000),
       questions: questions.map((q) => sanitizeSingleLine(q, 1000)).filter(Boolean),
       reconstructedPages,
+      academicStructure: shouldPublish ? doc.academicStructure : undefined,
       solutions: existing?.solutions,
       uploadedBy: doc.submittedByName,
       uploadedById: doc.submittedById,

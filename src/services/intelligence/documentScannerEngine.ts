@@ -3,6 +3,7 @@ import { sanitizePlainText, sanitizeSingleLine } from '../../core/security';
 import type {
   AcademicDocFormat,
   AcademicExamStructureReport,
+  CoordinateGranularity,
   DeterministicCheckResult,
   DocumentClassificationResult,
   DocumentIntegrityReport,
@@ -19,6 +20,7 @@ import type {
   OmrScanResult,
   OmrTemplateConfig,
   PageExtractionMethod,
+  PageShapeElement,
   QrCodeMatch,
   ReconstructedBlock,
   ScannerModuleName,
@@ -37,13 +39,16 @@ import {
   validateMagicAndSecurity,
 } from './fileSecurity';
 import {
+  cropImageRegionToPngDataUrl,
   decodeBytesToRgbaAndGray,
+  detectGeometricRulesAndBorders,
   preprocessImageForOcr,
   uint8ToBase64DataUrl,
   type PreprocessedImageResult,
 } from './imagePreprocessor';
 import {
   extractPdfVectorDiagrams,
+  extractPdfVectorShapes,
   extractRasterDiagramsFromGrayscale,
   type PdfTextTokenLike,
 } from './diagramExtractor';
@@ -89,7 +94,9 @@ import { inspectDocumentIntegrity } from './documentIntegrityChecker';
 import { extractAcademicMetadata } from './academicMetadataExtractor';
 import {
   buildBlocksFromStructuredText,
+  enrichSuryaBlocksWithExtractedAssets,
   reconstructPageBlocks,
+  type PdfPlacedTokenInput,
 } from './layoutReconstructor';
 import { parseAcademicExamStructure } from './academicQuestionParser';
 import {
@@ -140,6 +147,7 @@ export interface OcrRunnerResult {
   suryaBlocks?: ReconstructedBlock[];
   suryaEquations?: ExtractedFormula[];
   suryaTables?: ExtractedTable[];
+  coordinateGranularity?: CoordinateGranularity;
   engineRoutingReason?: string;
 }
 
@@ -320,6 +328,7 @@ export async function defaultBrowserOcrRunner(input: {
     suryaBlocks: res.suryaBlocks,
     suryaEquations: res.suryaEquations,
     suryaTables: res.suryaTables,
+    coordinateGranularity: res.coordinateGranularity,
     engineRoutingReason: res.engineRoutingReason,
   };
 }
@@ -736,6 +745,11 @@ interface PdfTextItemLike {
   height?: number;
   hasEOL?: boolean;
   transform?: number[];
+  fontName?: string;
+}
+
+interface PdfTextStyleLike {
+  fontFamily?: string;
 }
 
 interface NativePdfTextInspection {
@@ -745,7 +759,7 @@ interface NativePdfTextInspection {
   garbleRatio: number;
   isMultiColumn: boolean;
   wasTruncated: boolean;
-  placedTokens?: PdfTextTokenLike[];
+  placedTokens?: PdfPlacedTokenInput[];
 }
 
 /**
@@ -755,15 +769,10 @@ interface NativePdfTextInspection {
  */
 export function extractPdfPageStructuredText(
   rawItems: PdfTextItemLike[],
-  pageWidth = 612
+  pageWidth = 612,
+  styles?: Record<string, PdfTextStyleLike>
 ): NativePdfTextInspection {
-  interface PlacedToken {
-    str: string;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  }
+  type PlacedToken = PdfPlacedTokenInput;
 
   const tokens: PlacedToken[] = [];
   for (const item of rawItems) {
@@ -780,7 +789,21 @@ export function extractPdfPageStructuredText(
     );
     const w =
       typeof item.width === 'number' && item.width >= 0 ? item.width : str.length * h * 0.45;
-    tokens.push({ str: str.trimEnd(), x, y, w, h });
+    const fontKey = item.fontName ?? '';
+    const styleFamily = (fontKey && styles?.[fontKey]?.fontFamily) || '';
+    const fontDesc = `${fontKey} ${styleFamily}`.trim();
+    const isBold = /\b(?:bold|black|heavy|semibold|demi|700|800)\b|[-_]b(?:old)?$/i.test(fontDesc);
+    const isItalic = /\b(?:italic|oblique|slant)\b|[-_]i(?:talic)?$/i.test(fontDesc);
+    tokens.push({
+      str: str.trimEnd(),
+      x,
+      y,
+      w,
+      h,
+      bold: isBold || undefined,
+      italic: isItalic || undefined,
+      fontFamilyHint: styleFamily || undefined,
+    });
   }
 
   if (tokens.length === 0) {
@@ -1269,6 +1292,94 @@ function classifyPageStatus(params: {
   return { status: 'completed', isIncomplete: false };
 }
 
+function scaleBboxCoords<T extends { x: number; y: number; width: number; height: number }>(
+  bbox: T | undefined,
+  sx: number,
+  sy: number
+): T | undefined {
+  if (!bbox) return undefined;
+  if (Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4) return bbox;
+  return {
+    ...bbox,
+    x: Math.round(bbox.x * sx * 10) / 10,
+    y: Math.round(bbox.y * sy * 10) / 10,
+    width: Math.round(bbox.width * sx * 10) / 10,
+    height: Math.round(bbox.height * sy * 10) / 10,
+  };
+}
+
+function scaleBlockToPageCoords(
+  blk: ReconstructedBlock,
+  sx: number,
+  sy: number
+): ReconstructedBlock {
+  if (Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4) return blk;
+  return {
+    ...blk,
+    bbox: scaleBboxCoords(blk.bbox, sx, sy),
+    cropBbox: scaleBboxCoords(blk.cropBbox, sx, sy),
+    indentPx: blk.indentPx !== undefined ? Math.round(blk.indentPx * sx) : undefined,
+    lineSpacingPx: blk.lineSpacingPx !== undefined ? Math.round(blk.lineSpacingPx * sy * 10) / 10 : undefined,
+    paragraphSpacingPx: blk.paragraphSpacingPx !== undefined ? Math.round(blk.paragraphSpacingPx * sy * 10) / 10 : undefined,
+    fontSizeEstimate: blk.fontSizeEstimate !== undefined ? Math.round(blk.fontSizeEstimate * sy * 10) / 10 : undefined,
+    spans: blk.spans?.map((sp) => ({
+      ...sp,
+      fontSize: sp.fontSize !== undefined ? Math.round(sp.fontSize * sy * 10) / 10 : undefined,
+      bbox: scaleBboxCoords(sp.bbox, sx, sy),
+    })),
+    table: blk.table
+      ? { ...blk.table, bbox: scaleBboxCoords(blk.table.bbox, sx, sy) }
+      : undefined,
+    diagram: blk.diagram
+      ? { ...blk.diagram, bbox: scaleBboxCoords(blk.diagram.bbox, sx, sy) }
+      : undefined,
+  };
+}
+
+async function populateUncertainBlockCrops(params: {
+  blocks: ReconstructedBlock[];
+  gray?: Uint8Array;
+  rgba?: Uint8ClampedArray;
+  pixelWidth: number;
+  pixelHeight: number;
+  pageWidth: number;
+  pageHeight: number;
+}): Promise<void> {
+  const { blocks, gray, rgba, pixelWidth, pixelHeight, pageWidth, pageHeight } = params;
+  if ((!gray && !rgba) || pixelWidth <= 0 || pixelHeight <= 0 || pageWidth <= 0 || pageHeight <= 0) {
+    return;
+  }
+  const toPxX = pixelWidth / pageWidth;
+  const toPxY = pixelHeight / pageHeight;
+  let cropsTaken = 0;
+  for (const blk of blocks) {
+    if (cropsTaken >= 12) break;
+    if (blk.originalCropDataUrl) continue;
+    const isUncertain = Boolean(blk.uncertain || blk.fidelityStatus === 'uncertain_crop' || blk.kind === 'uncertain');
+    if (!isUncertain || !blk.bbox) continue;
+    const pxBbox = {
+      x: blk.bbox.x * toPxX,
+      y: blk.bbox.y * toPxY,
+      width: blk.bbox.width * toPxX,
+      height: blk.bbox.height * toPxY,
+    };
+    const dataUrl = await cropImageRegionToPngDataUrl({
+      gray,
+      rgba,
+      width: pixelWidth,
+      height: pixelHeight,
+      bbox: pxBbox,
+      paddingPx: 6,
+    });
+    if (dataUrl) {
+      blk.originalCropDataUrl = dataUrl;
+      blk.cropBbox = blk.cropBbox ?? blk.bbox;
+      blk.fidelityStatus = 'uncertain_crop';
+      cropsTaken += 1;
+    }
+  }
+}
+
 async function processPdfBuffer(params: {
   bytes: Uint8Array;
   docId: string;
@@ -1376,7 +1487,8 @@ async function processPdfBuffer(params: {
     const textContent = await page.getTextContent();
     const nativeInspection = extractPdfPageStructuredText(
       textContent.items as PdfTextItemLike[],
-      baseViewport.width || 612
+      baseViewport.width || 612,
+      (textContent as { styles?: Record<string, { fontFamily?: string }> }).styles
     );
 
     let cleanedPageText = nativeInspection.text;
@@ -1392,6 +1504,7 @@ async function processPdfBuffer(params: {
     const errors: string[] = [];
     const preprocessingApplied: string[] = [];
     const pageDiagrams: ExtractedDiagramAsset[] = [];
+    const vectorShapes: PageShapeElement[] = [];
 
     let hasEmbeddedGraphics = false;
     let hasVectorDrawings = false;
@@ -1409,6 +1522,15 @@ async function processPdfBuffer(params: {
       if (vectorDiagrams.length > 0) {
         hasVectorDrawings = true;
         pageDiagrams.push(...vectorDiagrams);
+      }
+      const rawVecShapes = extractPdfVectorShapes({
+        opList: opList as { fnArray: number[]; argsArray: unknown[][] },
+        OPS: pdfjs.OPS as unknown as Record<string, number>,
+        pageWidth: baseViewport.width || 612,
+        pageHeight: baseViewport.height || 792,
+      });
+      if (rawVecShapes.length > 0) {
+        vectorShapes.push(...rawVecShapes);
       }
     } catch {
       // Non-fatal
@@ -1548,6 +1670,7 @@ async function processPdfBuffer(params: {
     }
 
     let ocrEngineUsed: ExtractedPageContent['ocrEngineUsed'];
+    let ocrCoordinateGranularity: CoordinateGranularity | undefined;
     let visionFallbackUsed = false;
     let visionFallbackError: string | undefined;
     let uncertainSpans: UncertainSpan[] = [];
@@ -1599,6 +1722,7 @@ async function processPdfBuffer(params: {
         ocrConfidence = ocrRes.confidence;
         ocrScores.push(ocrRes.confidence);
         ocrEngineUsed = ocrRes.ocrEngineUsed ?? 'tesseract';
+        ocrCoordinateGranularity = ocrRes.coordinateGranularity;
         visionFallbackUsed = Boolean(ocrRes.visionFallbackUsed);
         visionFallbackError = ocrRes.visionFallbackError;
         uncertainSpans = ocrRes.uncertainSpans ?? [];
@@ -1651,9 +1775,10 @@ async function processPdfBuffer(params: {
     // Visual raster modules on page pixels when available (barcodes, bordered tables, OMR, forms, handwriting, signatures/stamps)
     let visualGray: Uint8Array | undefined = pagePrep?.ocrGray;
     let visualRgba: Uint8ClampedArray | undefined =
-      pagePrep && pagePrep.originalWidth === pagePrep.width && pagePrep.originalHeight === pagePrep.height
-        ? pagePrep.rawRgba // rawRgba is original-sized; only valid when no resize happened
-        : undefined;
+      pagePrep?.orientedRgba ??
+      (pagePrep && pagePrep.originalWidth === pagePrep.width && pagePrep.originalHeight === pagePrep.height
+        ? pagePrep.rawRgba
+        : undefined);
     let visualW = pagePrep?.width ?? 0;
     let visualH = pagePrep?.height ?? 0;
 
@@ -1672,6 +1797,16 @@ async function processPdfBuffer(params: {
       }
     }
 
+    const pdfPtW = baseViewport.width || 612;
+    const pdfPtH = baseViewport.height || 792;
+    const isNativePointSpace = !needsFullOcr && Boolean(nativeInspection.placedTokens?.length);
+    const unifiedW = isNativePointSpace ? pdfPtW : (visualW || pdfPtW);
+    const unifiedH = isNativePointSpace ? pdfPtH : (visualH || pdfPtH);
+    const pxToUnifiedX = visualW > 0 ? unifiedW / visualW : 1;
+    const pxToUnifiedY = visualH > 0 ? unifiedH / visualH : 1;
+    const ptToUnifiedX = pdfPtW > 0 ? unifiedW / pdfPtW : 1;
+    const ptToUnifiedY = pdfPtH > 0 ? unifiedH / pdfPtH : 1;
+
     const visualTables =
       visualGray && visualW > 0 && visualH > 0
         ? extractBorderedTablesFromGrayscale({
@@ -1680,48 +1815,97 @@ async function processPdfBuffer(params: {
             height: visualH,
             pageNumber: pageNo,
             wordBoxes: pageWordBoxes,
+            lineBoxes: pageLineBoxes,
           })
         : [];
+    const scaledVisualTables = visualTables.map((vt) => ({
+      ...vt,
+      bbox: scaleBboxCoords(vt.bbox, pxToUnifiedX, pxToUnifiedY),
+    }));
     const textTables = extractTablesFromText(cleanedPageText, pageNo);
     const pageTables = deduplicateExtractedTables([
-      ...pageSuryaTables.map((t) => enrichExtractedTable(t)),
-      ...visualTables,
-      ...textTables.filter((tt) => tt.rows.length > 0 || visualTables.length === 0),
+      ...pageSuryaTables.map((t) => ({
+        ...enrichExtractedTable(t),
+        bbox: scaleBboxCoords(t.bbox, pxToUnifiedX, pxToUnifiedY),
+      })),
+      ...scaledVisualTables,
+      ...textTables.filter((tt) => tt.rows.length > 0 || scaledVisualTables.length === 0),
     ]);
 
     if (!hasVectorDrawings && visualGray && visualW > 0 && visualH > 0) {
       try {
         const rasterFigs = await extractRasterDiagramsFromGrayscale({
           gray: visualGray,
+          rgba: visualRgba,
           width: visualW,
           height: visualH,
           pageNumber: pageNo,
           wordBoxes: pageWordBoxes,
+          lineBoxes: pageLineBoxes,
           ocrText: cleanedPageText,
           excludeBboxes: visualTables
             .map((t) => t.bbox)
             .filter((b): b is NonNullable<typeof b> => Boolean(b)),
         });
         if (rasterFigs.length > 0) {
-          const nonFullPage = pageDiagrams.filter((d) => !d.id.startsWith('pdf-diag-'));
+          const nonFullPage = pageDiagrams
+            .filter((d) => !d.id.startsWith('pdf-diag-'))
+            .map((d) => ({ ...d, bbox: scaleBboxCoords(d.bbox, ptToUnifiedX, ptToUnifiedY) }));
+          const scaledRasterFigs = rasterFigs.map((fig) => ({
+            ...fig,
+            bbox: scaleBboxCoords(fig.bbox, pxToUnifiedX, pxToUnifiedY),
+          }));
           pageDiagrams.length = 0;
-          pageDiagrams.push(...nonFullPage, ...rasterFigs);
+          pageDiagrams.push(...nonFullPage, ...scaledRasterFigs);
         }
       } catch {
         // Non-fatal
       }
+    } else if (pageDiagrams.length > 0 && !isNativePointSpace) {
+      for (let di = 0; di < pageDiagrams.length; di += 1) {
+        if (!pageDiagrams[di].id.startsWith('pdf-diag-')) {
+          pageDiagrams[di] = {
+            ...pageDiagrams[di],
+            bbox: scaleBboxCoords(pageDiagrams[di].bbox, ptToUnifiedX, ptToUnifiedY),
+          };
+        }
+      }
     }
+
+    // Extract geometric rules / underlines (combine PDF vector rules + raster rules in unified coordinates)
+    const scaledVectorShapes: PageShapeElement[] = vectorShapes.map((s) => ({
+      ...s,
+      bbox: scaleBboxCoords(s.bbox, ptToUnifiedX, ptToUnifiedY)!,
+    }));
+    const rasterRuleExcludes = [
+      ...visualTables.map((t) => t.bbox).filter((b): b is NonNullable<typeof b> => Boolean(b)),
+    ];
+    const rawRasterShapes =
+      visualGray && visualW > 0 && visualH > 0
+        ? detectGeometricRulesAndBorders(visualGray, visualW, visualH, rasterRuleExcludes)
+        : [];
+    const scaledRasterShapes: PageShapeElement[] = rawRasterShapes.map((s) => ({
+      ...s,
+      bbox: scaleBboxCoords(s.bbox, pxToUnifiedX, pxToUnifiedY)!,
+    }));
+    const pageShapes: PageShapeElement[] = [...scaledVectorShapes, ...scaledRasterShapes].slice(0, 48);
 
     const baseFormulas = await extractMathFormulasAdvanced({
       text: cleanedPageText,
       pageNumber: pageNo,
       wordBoxes: pageWordBoxes,
+      lineBoxes: pageLineBoxes,
       adapter: params.mathAdapter,
     });
     const seenLatexPdf = new Set(pageSuryaEquations.map((f) => f.latex.replace(/\s+/g, '')));
     const pageFormulas: ExtractedFormula[] = [
-      ...pageSuryaEquations,
-      ...baseFormulas.filter((f) => !seenLatexPdf.has(f.latex.replace(/\s+/g, ''))),
+      ...pageSuryaEquations.map((f) => ({
+        ...f,
+        bbox: scaleBboxCoords(f.bbox, pxToUnifiedX, pxToUnifiedY),
+      })),
+      ...baseFormulas
+        .filter((f) => !seenLatexPdf.has(f.latex.replace(/\s+/g, '')))
+        .map((f) => ({ ...f, bbox: scaleBboxCoords(f.bbox, pxToUnifiedX, pxToUnifiedY) })),
     ];
 
     let pageHandwriting: HandwritingAnalysisResult | undefined;
@@ -1779,6 +1963,7 @@ async function processPdfBuffer(params: {
         ocrText: cleanedPageText,
         ocrConfidence,
         wordBoxes: pageWordBoxes,
+        lineBoxes: pageLineBoxes,
         adapter: params.handwritingAdapter,
         isScannedOrRaster: needsFullOcr || isMixedPage,
       });
@@ -1813,9 +1998,27 @@ async function processPdfBuffer(params: {
       errors,
     });
 
+    const pageGranularity: CoordinateGranularity = isNativePointSpace
+      ? 'word'
+      : ocrCoordinateGranularity ??
+        (pageWordBoxes && pageWordBoxes.length > 0
+          ? 'word'
+          : pageLineBoxes && pageLineBoxes.length > 0
+            ? 'line'
+            : 'none');
+
     const pageBlocks =
-      pageSuryaBlocks && pageSuryaBlocks.length >= 2
-        ? pageSuryaBlocks
+      pageSuryaBlocks && pageSuryaBlocks.length >= 2 && !isNativePointSpace
+        ? enrichSuryaBlocksWithExtractedAssets({
+            pageNumber: pageNo,
+            suryaBlocks: pageSuryaBlocks.map((b) => scaleBlockToPageCoords(b, pxToUnifiedX, pxToUnifiedY)),
+            tables: pageTables,
+            diagrams: pageDiagrams,
+            formulas: pageFormulas,
+            uncertainSpans,
+            pageWidth: unifiedW,
+            coordinateGranularity: pageGranularity,
+          })
         : reconstructPageBlocks({
             pageNumber: pageNo,
             text: cleanedPageText,
@@ -1824,13 +2027,27 @@ async function processPdfBuffer(params: {
             diagrams: pageDiagrams,
             lineBoxes: pageLineBoxes,
             wordBoxes: pageWordBoxes,
-            pdfPlacedTokens: !needsFullOcr ? nativeInspection.placedTokens : undefined,
-            pdfPageWidth: baseViewport.width || 612,
-            pdfPageHeight: baseViewport.height || 792,
-            pageWidth: visualW || baseViewport.width || 612,
-            pageHeight: visualH || baseViewport.height || 792,
+            pdfPlacedTokens: isNativePointSpace ? nativeInspection.placedTokens : undefined,
+            pdfPageWidth: pdfPtW,
+            pdfPageHeight: pdfPtH,
+            pageWidth: unifiedW,
+            pageHeight: unifiedH,
             uncertainSpans,
+            shapes: pageShapes,
+            coordinateGranularity: pageGranularity,
           });
+
+    await populateUncertainBlockCrops({
+      blocks: pageBlocks,
+      gray: visualGray,
+      rgba: visualRgba,
+      pixelWidth: visualW,
+      pixelHeight: visualH,
+      pageWidth: unifiedW,
+      pageHeight: unifiedH,
+    });
+
+    const columnCount = Math.max(1, ...pageBlocks.map((b) => b.columnCount ?? 1));
 
     pages.push({
       pageNumber: pageNo,
@@ -1849,6 +2066,15 @@ async function processPdfBuffer(params: {
       processingStatus: pageStatus.status,
       isIncomplete: pageStatus.isIncomplete,
       wasTruncated,
+      pageWidth: Math.round(unifiedW * 10) / 10,
+      pageHeight: Math.round(unifiedH * 10) / 10,
+      sourcePageWidth: visualW || pdfPtW,
+      sourcePageHeight: visualH || pdfPtH,
+      pageRotationDeg: 0,
+      coordinateGranularity: pageGranularity,
+      columnCount,
+      originalPageImageUrl: pagePrep?.originalPreviewDataUrl || renderedPreviewUrl,
+      shapes: pageShapes.length > 0 ? pageShapes : undefined,
       preprocessingApplied: preprocessingApplied.length > 0 ? preprocessingApplied : undefined,
       errors: errors.length > 0 ? errors : undefined,
       renderedPreviewUrl,
@@ -2104,7 +2330,7 @@ export async function scanSingleAcademicInput(
   const ocrRunner = options?.ocrRunner ?? defaultBrowserOcrRunner;
   const effectiveVisionFallback: VisionFallbackMode = options?.visionFallback ?? 'off';
   let effectiveHandwritingAdapter = options?.handwritingAdapter;
-  if (!effectiveHandwritingAdapter && typeof window !== 'undefined' && effectiveVisionFallback !== 'off') {
+  if (!effectiveHandwritingAdapter && typeof window !== 'undefined') {
     try {
       const caps = await queryServerOcrCapabilities();
       if (caps?.handwriting?.available) {
@@ -2260,6 +2486,8 @@ export async function scanSingleAcademicInput(
     const pageErrors: string[] = [];
     let finalPrep = prep;
     let ocrEngineUsed: ExtractedPageContent['ocrEngineUsed'] = 'tesseract';
+    let ocrCoordinateGranularity: CoordinateGranularity | undefined;
+    let orientationCorrectedDeg = 0;
     let visionFallbackUsed = false;
     let visionFallbackError: string | undefined;
     let uncertainSpans: UncertainSpan[] = [];
@@ -2297,6 +2525,8 @@ export async function scanSingleAcademicInput(
       ocrText = ocrRes.text;
       averageOcrConfidence = ocrRes.confidence;
       ocrEngineUsed = ocrRes.ocrEngineUsed ?? 'tesseract';
+      ocrCoordinateGranularity = ocrRes.coordinateGranularity;
+      orientationCorrectedDeg = ocrRes.orientationCorrectedDeg ?? 0;
       visionFallbackUsed = Boolean(ocrRes.visionFallbackUsed);
       visionFallbackError = ocrRes.visionFallbackError;
       uncertainSpans = ocrRes.uncertainSpans ?? [];
@@ -2330,9 +2560,10 @@ export async function scanSingleAcademicInput(
     // Ensure grayscale & rgba pixel buffers exist even when custom ocrRunner skipped preprocessing
     let visualGray: Uint8Array | undefined = finalPrep?.ocrGray;
     let visualRgba: Uint8ClampedArray | undefined =
-      finalPrep && finalPrep.originalWidth === finalPrep.width && finalPrep.originalHeight === finalPrep.height
-        ? finalPrep.rawRgba // rawRgba is original-sized; only valid when no resize happened
-        : undefined;
+      finalPrep?.orientedRgba ??
+      (finalPrep && finalPrep.originalWidth === finalPrep.width && finalPrep.originalHeight === finalPrep.height
+        ? finalPrep.rawRgba
+        : undefined);
     let visualW = finalPrep?.width ?? 0;
     let visualH = finalPrep?.height ?? 0;
     if (!visualGray || visualW <= 0 || visualH <= 0) {
@@ -2400,6 +2631,7 @@ export async function scanSingleAcademicInput(
               height: visualH,
               pageNumber: 1,
               wordBoxes: pageWordBoxes,
+              lineBoxes: pageLineBoxes,
             })
           : [];
       const textTables = extractTablesFromText(ocrText, 1);
@@ -2435,6 +2667,7 @@ export async function scanSingleAcademicInput(
         text: ocrText,
         pageNumber: 1,
         wordBoxes: pageWordBoxes,
+        lineBoxes: pageLineBoxes,
         adapter: options?.mathAdapter,
       });
       const seenLatexImg = new Set(imgSuryaEquations.map((f) => f.latex.replace(/\s+/g, '')));
@@ -2457,7 +2690,7 @@ export async function scanSingleAcademicInput(
       });
     }
 
-    // 4. Diagram & Graph extraction (all 12 semantic classes + preserved crop reference)
+    // 4. Diagram, Logo & Graph extraction (all 12 semantic classes + logo/emblem crops + preserved color crop)
     const diagStart = Date.now();
     const extractedShapeDiagrams: ExtractedDiagramAsset[] = [];
     try {
@@ -2467,10 +2700,12 @@ export async function scanSingleAcademicInput(
           .filter((b): b is NonNullable<typeof b> => Boolean(b));
         const isolated = await extractRasterDiagramsFromGrayscale({
           gray: visualGray,
+          rgba: visualRgba,
           width: visualW,
           height: visualH,
           pageNumber: 1,
           wordBoxes: pageWordBoxes,
+          lineBoxes: pageLineBoxes,
           ocrText,
           excludeBboxes: tableExcludeBoxes,
         });
@@ -2580,6 +2815,7 @@ export async function scanSingleAcademicInput(
           ocrText,
           ocrConfidence: averageOcrConfidence,
           wordBoxes: pageWordBoxes,
+          lineBoxes: pageLineBoxes,
           adapter: effectiveHandwritingAdapter,
           isScannedOrRaster: true,
         });
@@ -2684,9 +2920,36 @@ export async function scanSingleAcademicInput(
       errors: pageErrors,
     });
 
+    const pageW = visualW || finalPrep?.width || 0;
+    const pageH = visualH || finalPrep?.height || 0;
+    const ruleExcludeBoxes = [
+      ...tables.map((t) => t.bbox),
+      ...extractedShapeDiagrams.map((d) => d.bbox),
+    ].filter((b): b is NonNullable<typeof b> => Boolean(b));
+    const pageShapes =
+      visualGray && visualW > 0 && visualH > 0
+        ? detectGeometricRulesAndBorders(visualGray, visualW, visualH, ruleExcludeBoxes)
+        : [];
+    const pageGranularity: CoordinateGranularity =
+      ocrCoordinateGranularity ??
+      (pageWordBoxes && pageWordBoxes.length > 0
+        ? 'word'
+        : pageLineBoxes && pageLineBoxes.length > 0
+          ? 'line'
+          : 'none');
+
     const pageBlocks =
       imgSuryaBlocks && imgSuryaBlocks.length >= 2
-        ? imgSuryaBlocks
+        ? enrichSuryaBlocksWithExtractedAssets({
+            pageNumber: 1,
+            suryaBlocks: imgSuryaBlocks,
+            tables,
+            diagrams: pageDiagrams,
+            formulas,
+            uncertainSpans,
+            pageWidth: pageW || 1000,
+            coordinateGranularity: pageGranularity,
+          })
         : reconstructPageBlocks({
             pageNumber: 1,
             text: ocrText,
@@ -2695,10 +2958,24 @@ export async function scanSingleAcademicInput(
             diagrams: pageDiagrams,
             lineBoxes: pageLineBoxes,
             wordBoxes: pageWordBoxes,
-            pageWidth: visualW || finalPrep?.width,
-            pageHeight: visualH || finalPrep?.height,
+            pageWidth: pageW || undefined,
+            pageHeight: pageH || undefined,
             uncertainSpans,
+            shapes: pageShapes,
+            coordinateGranularity: pageGranularity,
           });
+
+    await populateUncertainBlockCrops({
+      blocks: pageBlocks,
+      gray: visualGray,
+      rgba: visualRgba,
+      pixelWidth: visualW,
+      pixelHeight: visualH,
+      pageWidth: pageW || visualW,
+      pageHeight: pageH || visualH,
+    });
+
+    const columnCount = Math.max(1, ...pageBlocks.map((b) => b.columnCount ?? 1));
 
     pages = [
       {
@@ -2717,6 +2994,15 @@ export async function scanSingleAcademicInput(
         processingStatus: pageStatus.status,
         isIncomplete: pageStatus.isIncomplete,
         wasTruncated: ocrText.length >= MAX_PAGE_TEXT_CHARS,
+        pageWidth: pageW || undefined,
+        pageHeight: pageH || undefined,
+        sourcePageWidth: finalPrep?.originalWidth || visualW || undefined,
+        sourcePageHeight: finalPrep?.originalHeight || visualH || undefined,
+        pageRotationDeg: orientationCorrectedDeg,
+        coordinateGranularity: pageGranularity,
+        columnCount,
+        originalPageImageUrl: finalPrep?.originalPreviewDataUrl || optimizedPreviewUrl,
+        shapes: pageShapes.length > 0 ? pageShapes : undefined,
         qualityMetrics: finalPrep?.qualityMetrics,
         preprocessingApplied: finalPrep?.appliedSteps,
         errors: pageErrors.length > 0 ? pageErrors : undefined,
@@ -2983,9 +3269,14 @@ export async function scanSingleAcademicInput(
             };
           }
           if (tLower && footerSet.has(tLower)) {
+            const isPageNo =
+              blk.kind === 'page_number' ||
+              /^(?:[-—]\s*)?(?:page\s*)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?(?:\s*[-—])?$/i.test(
+                tLower
+              );
             return {
               ...blk,
-              kind: 'footer',
+              kind: isPageNo ? 'page_number' : 'footer',
               headingLevel: undefined,
               alignment: 'center',
             };

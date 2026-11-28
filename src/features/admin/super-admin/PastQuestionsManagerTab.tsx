@@ -167,6 +167,8 @@ export const PastQuestionsManagerTab: React.FC<PastQuestionsManagerTabProps> = (
         scannedPagePreviewUrl: processed.scannedPagePreviewUrl,
         extractedText: processed.extractedText,
         questions: lines.length > 0 ? lines : processed.suggestedQuestions,
+        reconstructedPages: processed.reconstructedPages,
+        academicStructure: processed.academicStructure,
         uploadedBy: currentUser.fullName,
         uploadedAt: new Date().toISOString(),
         viewsCount: 0,

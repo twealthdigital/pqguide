@@ -9,6 +9,7 @@
  */
 
 import type {
+  CoordinateGranularity,
   ExtractedFormula,
   ExtractedTable,
   ReconstructedBlock,
@@ -53,6 +54,7 @@ export interface SuryaNormalizedPageResult {
   height: number;
   text: string;
   confidence: number;
+  coordinateGranularity?: CoordinateGranularity;
   blocks: ReconstructedBlock[];
   lineBoxes: OcrLineBox[];
   wordBoxes: OcrWordBox[];
