@@ -726,9 +726,7 @@ export function createSuryaOcrService(deps?: SuryaServiceDeps) {
         ? 'openai_compatible'
         : 'gemini';
 
-    const htrUrlCheck = validateConfiguredServiceUrl(
-      env.HTR_SERVICE_URL || (suryaUrlCheck.valid ? `${suryaUrlCheck.normalizedUrl}/htr` : undefined)
-    );
+    const htrUrlCheck = validateConfiguredServiceUrl(env.HTR_SERVICE_URL);
     const htrMode: OcrCapabilitiesSnapshot['handwriting']['mode'] = htrUrlCheck.valid
       ? 'trocr_service'
       : visionAvailable

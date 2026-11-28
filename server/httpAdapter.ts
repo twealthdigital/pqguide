@@ -3,7 +3,7 @@ import { defaultOtpEngine } from './otpService.ts';
 import { defaultSuperAdminEngine } from './superAdminService.ts';
 import { defaultDocumentEngine } from './documentService.ts';
 import { defaultSuryaOcrService } from './suryaOcrService.ts';
-import { getInstalledOcrLanguages } from '../src/services/intelligence/languageDetector.ts';
+import { refreshInstalledOcrLanguagesNode } from '../src/services/intelligence/languageDetector.ts';
 
 export type NodeHttpRequest = IncomingMessage & {
   body?: unknown;
@@ -509,7 +509,7 @@ export function createDocumentHttpHandlers(
       sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
       return;
     }
-    const localLangs = getInstalledOcrLanguages();
+    const localLangs = await refreshInstalledOcrLanguagesNode();
     const caps = suryaService.detectCapabilities(localLangs);
     sendJson(res, 200, caps);
   }

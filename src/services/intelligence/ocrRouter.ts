@@ -98,6 +98,7 @@ export interface OcrRoutingPlan {
 
 let cachedCapabilities: ClientOcrCapabilities | null = null;
 let cachedCapabilitiesAt = 0;
+let inFlightCapabilities: Promise<ClientOcrCapabilities | null> | null = null;
 const CAPABILITIES_TTL_MS = 60_000;
 
 export async function queryServerOcrCapabilities(
@@ -110,24 +111,33 @@ export async function queryServerOcrCapabilities(
   if (!forceRefresh && cachedCapabilities && now - cachedCapabilitiesAt < CAPABILITIES_TTL_MS) {
     return cachedCapabilities;
   }
-  try {
-    const res = await fetch('/api/documents/ocr-capabilities', { method: 'GET' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as ClientOcrCapabilities;
-    if (data && data.ok) {
-      cachedCapabilities = data;
-      cachedCapabilitiesAt = now;
-      return data;
-    }
-    return null;
-  } catch {
-    return null;
+  if (!forceRefresh && inFlightCapabilities) {
+    return inFlightCapabilities;
   }
+  inFlightCapabilities = (async () => {
+    try {
+      const res = await fetch('/api/documents/ocr-capabilities', { method: 'GET' });
+      if (!res.ok) return null;
+      const data = (await res.json()) as ClientOcrCapabilities;
+      if (data && data.ok) {
+        cachedCapabilities = data;
+        cachedCapabilitiesAt = Date.now();
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightCapabilities = null;
+    }
+  })();
+  return inFlightCapabilities;
 }
 
 export function resetCachedOcrCapabilities(): void {
   cachedCapabilities = null;
   cachedCapabilitiesAt = 0;
+  inFlightCapabilities = null;
 }
 
 export function selectOptimalOcrPlan(params: {

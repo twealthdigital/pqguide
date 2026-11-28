@@ -95,7 +95,7 @@ export async function downloadMaterialPdf(material: StudyMaterial): Promise<void
         return;
       }
       for (const blk of blocks) {
-        if (blk.kind === 'header' || blk.kind === 'footer') continue;
+        if (blk.kind === 'header' || blk.kind === 'footer' || blk.kind === 'page_number') continue;
         if (blk.kind === 'heading' && blk.text) {
           ensureSpace(14);
           writeLines(blk.text, { size: 13, lineHeight: 6.5, style: 'bold', tone: INK });

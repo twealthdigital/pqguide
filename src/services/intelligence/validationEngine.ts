@@ -66,9 +66,12 @@ export function runDeterministicChecks(params: {
       : `Insufficient readable text (${charCount} characters extracted). Image may be blank or unreadable.`,
   });
 
-  // 3. OCR confidence threshold
+  // 3. OCR confidence threshold (flag both low document average and any individual low-confidence page)
   if (artifact.averageOcrConfidence !== null) {
-    const confidenceOk = artifact.averageOcrConfidence >= 65;
+    const lowConfidencePages = artifact.pages.filter(
+      (p) => p.ocrApplied && (p.ocrConfidence ?? 100) < 65
+    );
+    const confidenceOk = artifact.averageOcrConfidence >= 65 && lowConfidencePages.length === 0;
     checks.push({
       id: 'chk-ocr-confidence',
       label: 'OCR recognition confidence',
@@ -77,10 +80,10 @@ export function runDeterministicChecks(params: {
       severity: confidenceOk ? 'info' : 'warning',
       detail: confidenceOk
         ? `OCR confidence is ${artifact.averageOcrConfidence}% (meets >= 65% legibility threshold).`
-        : `Low OCR confidence (${artifact.averageOcrConfidence}% < 65% threshold). Routed for human review.`,
-      pageNumbers: artifact.pages
-        .filter((p) => p.ocrApplied && (p.ocrConfidence ?? 100) < 65)
-        .map((p) => p.pageNumber),
+        : lowConfidencePages.length > 0 && artifact.averageOcrConfidence >= 65
+          ? `Low OCR confidence (< 65%) detected on page(s) ${lowConfidencePages.map((p) => p.pageNumber).join(', ')} despite ${artifact.averageOcrConfidence}% average. Routed for human review.`
+          : `Low OCR confidence (${artifact.averageOcrConfidence}% < 65% threshold). Routed for human review.`,
+      pageNumbers: lowConfidencePages.map((p) => p.pageNumber),
     });
   }
 

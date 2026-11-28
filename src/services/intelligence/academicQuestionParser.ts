@@ -88,6 +88,28 @@ function extractInlineMcqOptions(
     return matches;
   }
 
+  // Fallback for OCR-normalized single-spaced inline option pairs on option lines ("A. Ampere B. Ohm", "C. Tesla D. Weber")
+  const trimmed = line.trim();
+  if (/^(?:\([A-E]\)|[A-E][.)])\s+/.test(trimmed)) {
+    const singleSpaceOptRe =
+      /(?:^|\s+)(?:\(([A-E])\)|([A-E])[.)])\s+([\s\S]*?)(?=\s+(?:\([B-E]\)|[B-E][.)])\s+[A-Za-z0-9(]|$)/g;
+    const seqMatches: ParsedMcqOption[] = [];
+    let prevOrd = 0;
+    let sm: RegExpExecArray | null;
+    while ((sm = singleSpaceOptRe.exec(trimmed)) !== null) {
+      const label = (sm[1] || sm[2] || '').toUpperCase();
+      const text = sanitizeSingleLine(sm[3] || '', 260);
+      const ord = label.charCodeAt(0);
+      if (label && text && (seqMatches.length === 0 || ord > prevOrd)) {
+        seqMatches.push({ label, text, pageNumber });
+        prevOrd = ord;
+      }
+    }
+    if (seqMatches.length >= 2) {
+      return seqMatches;
+    }
+  }
+
   // Single standalone option line at start of line
   const single = line.match(/^\s*(?:\(([A-E])\)|([A-E])[.)])\s+(.+)$/);
   if (single) {

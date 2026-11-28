@@ -287,10 +287,11 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     assert.ok(p1.blocks?.some((b) => b.kind === 'page_number'), 'Expected page number block detected');
 
     // Reading order check across 2 columns on Page 1
-    const q1Pos = p1.text.indexOf('1.');
-    const q2Pos = p1.text.indexOf('2.');
-    const q3Pos = p1.text.indexOf('3.');
-    const q4Pos = p1.text.indexOf('4.');
+    const qIndex = (num: number) => p1.text.search(new RegExp(`(?:^|\\n)${num}\\.\\s`));
+    const q1Pos = qIndex(1);
+    const q2Pos = qIndex(2);
+    const q3Pos = qIndex(3);
+    const q4Pos = qIndex(4);
     assert.ok(q1Pos >= 0 && q2Pos > q1Pos && q3Pos > q2Pos && q4Pos > q3Pos,
       `Expected 2-column reading order Q1 -> Q2 -> Q3 -> Q4 in PDF, got ${[q1Pos, q2Pos, q3Pos, q4Pos].join(',')}`
     );

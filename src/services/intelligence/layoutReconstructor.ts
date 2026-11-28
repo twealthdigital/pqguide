@@ -57,6 +57,7 @@ interface SpatialTextLine {
   confidence?: number;
   cells?: Array<{ text: string; x0: number; x1: number }>;
   columnBand: 'full' | 'left' | 'right';
+  bandOrder?: number;
   fontSizeConfidence: 'measured' | 'estimated';
   bold?: boolean;
   italic?: boolean;
@@ -248,66 +249,107 @@ function buildLinesFromPdfTokens(
 
   const midX = pageWidth * 0.5;
   const gutterHalf = Math.max(12, pageWidth * 0.035);
-  const leftTokensOnly: PdfPlacedTokenInput[] = [];
-  const rightTokensOnly: PdfPlacedTokenInput[] = [];
-  const crossingTokens: PdfPlacedTokenInput[] = [];
-  let leftWords = 0;
-  let rightWords = 0;
-  let leftQuestionOrProse = 0;
-  let rightQuestionOrProse = 0;
-  const qPrefixRe = /^((?:Q(?:uestion)?\s*)?\d+[.)]|\([a-z0-9]{1,3}\))\s+[A-Za-z]/i;
+  const qPrefixRe = /^((?:Q(?:uestion)?\s*)?\d+[.)]|\([a-z0-9]{1,3}\)|[A-D][.)])\s+[A-Za-z0-9]/i;
 
-  for (const t of tokens) {
-    const endX = t.x + t.w;
-    const words = t.str.trim().split(/\s+/).filter(Boolean).length;
-    if (endX <= midX - gutterHalf) {
-      leftTokensOnly.push(t);
-      leftWords += words;
-      if (words >= 4 || qPrefixRe.test(t.str.trim())) leftQuestionOrProse += 1;
-    } else if (t.x >= midX + gutterHalf) {
-      rightTokensOnly.push(t);
-      rightWords += words;
-      if (words >= 4 || qPrefixRe.test(t.str.trim())) rightQuestionOrProse += 1;
-    } else if (t.w > gutterHalf * 2.5) {
-      crossingTokens.push(t);
+  const sortedTokens = tokens.slice().sort((a, b) => {
+    if (Math.abs(a.y - b.y) > 4.2) return b.y - a.y;
+    return a.x - b.x;
+  });
+  const baseRows: PdfPlacedTokenInput[][] = [];
+  for (const tok of sortedTokens) {
+    const cur = baseRows[baseRows.length - 1];
+    if (!cur || Math.abs(cur[0].y - tok.y) > 4.2) {
+      baseRows.push([tok]);
+    } else {
+      cur.push(tok);
     }
   }
 
-  const leftOnly = leftTokensOnly.length;
-  const rightOnly = rightTokensOnly.length;
-  const colYMax = Math.min(
-    leftOnly > 0 ? Math.max(...leftTokensOnly.map((t) => t.y + t.h)) : -Infinity,
-    rightOnly > 0 ? Math.max(...rightTokensOnly.map((t) => t.y + t.h)) : -Infinity
-  );
-  const colYMin = Math.max(
-    leftOnly > 0 ? Math.min(...leftTokensOnly.map((t) => t.y)) : Infinity,
-    rightOnly > 0 ? Math.min(...rightTokensOnly.map((t) => t.y)) : Infinity
-  );
-  const innerCrossingMid =
-    leftOnly > 0 && rightOnly > 0
-      ? crossingTokens.filter((t) => t.y <= colYMax + 6 && t.y + t.h >= colYMin - 6).length
-      : crossingTokens.length;
+  type PdfRowTag = {
+    y: number;
+    side: 'full' | 'left' | 'right' | 'split';
+    fullTokens: PdfPlacedTokenInput[];
+    leftTokens: PdfPlacedTokenInput[];
+    rightTokens: PdfPlacedTokenInput[];
+  };
 
-  const avgLeftW = leftWords / Math.max(1, leftOnly);
-  const avgRightW = rightWords / Math.max(1, rightOnly);
-  const isDenseTwoCol =
-    leftOnly >= 8 &&
-    rightOnly >= 8 &&
-    innerCrossingMid <= Math.min(leftOnly, rightOnly) * 0.25 &&
-    (avgLeftW >= 2.2 || avgRightW >= 2.2 || leftOnly + rightOnly >= 24);
-  const isCompactProseTwoCol =
-    leftOnly >= 2 &&
-    rightOnly >= 2 &&
-    colYMax >= colYMin - 12 &&
-    innerCrossingMid <= Math.floor(Math.min(leftOnly, rightOnly) * 0.25) &&
-    ((avgLeftW >= 3.2 && avgRightW >= 3.2) ||
-      (leftQuestionOrProse >= 2 && rightQuestionOrProse >= 2));
+  const taggedRows: PdfRowTag[] = [];
+  for (const row of baseRows) {
+    row.sort((a, b) => a.x - b.x);
+    const avgH = row.reduce((s, t) => s + t.h, 0) / Math.max(1, row.length) || 10;
+    const cellGapThresh = Math.max(11, avgH * 1.15);
+    const hasCrossing = row.some(
+      (t) => t.x < midX - gutterHalf && t.x + t.w > midX + gutterHalf && t.w > gutterHalf * 2.2
+    );
 
-  const isTwoColumn = isDenseTwoCol || isCompactProseTwoCol;
+    let cellCount = 1;
+    let prevEnd = row[0].x + row[0].w;
+    for (let i = 1; i < row.length; i += 1) {
+      if (row[i].x - prevEnd > cellGapThresh) cellCount += 1;
+      prevEnd = Math.max(prevEnd, row[i].x + row[i].w);
+    }
+
+    const leftPart: PdfPlacedTokenInput[] = [];
+    const rightPart: PdfPlacedTokenInput[] = [];
+    const bridgePart: PdfPlacedTokenInput[] = [];
+    for (const t of row) {
+      const endX = t.x + t.w;
+      if (t.x < midX - gutterHalf && endX > midX + gutterHalf) {
+        bridgePart.push(t);
+      } else if (endX <= midX + gutterHalf * 0.5) {
+        leftPart.push(t);
+      } else if (t.x >= midX - gutterHalf * 0.5) {
+        rightPart.push(t);
+      } else {
+        bridgePart.push(t);
+      }
+    }
+
+    const leftText = leftPart.map((t) => t.str.trim()).join(' ').trim();
+    const rightText = rightPart.map((t) => t.str.trim()).join(' ').trim();
+    const isMcqPair = /^[A-D][.)]\s/i.test(leftText) && /^[A-D][.)]\s/i.test(rightText);
+    const isQPair = qPrefixRe.test(leftText) || qPrefixRe.test(rightText);
+    const isMultiColTableRow = cellCount >= 3 && !isMcqPair && !isQPair;
+
+    if (hasCrossing || bridgePart.length > 0 || isMultiColTableRow) {
+      taggedRows.push({
+        y: row[0].y,
+        side: 'full',
+        fullTokens: row,
+        leftTokens: [],
+        rightTokens: [],
+      });
+    } else if (leftPart.length > 0 && rightPart.length > 0) {
+      taggedRows.push({
+        y: row[0].y,
+        side: 'split',
+        fullTokens: row,
+        leftTokens: leftPart,
+        rightTokens: rightPart,
+      });
+    } else if (leftPart.length > 0) {
+      taggedRows.push({
+        y: row[0].y,
+        side: 'left',
+        fullTokens: row,
+        leftTokens: leftPart,
+        rightTokens: [],
+      });
+    } else {
+      taggedRows.push({
+        y: row[0].y,
+        side: 'right',
+        fullTokens: row,
+        leftTokens: [],
+        rightTokens: rightPart,
+      });
+    }
+  }
 
   const assembleStream = (
     streamTokens: PdfPlacedTokenInput[],
-    columnBand: 'full' | 'left' | 'right'
+    columnBand: 'full' | 'left' | 'right',
+    bandOrder = 0
   ): SpatialTextLine[] => {
     if (streamTokens.length === 0) return [];
     const sorted = streamTokens.slice().sort((a, b) => {
@@ -437,6 +479,7 @@ function buildLinesFromPdfTokens(
           avgH,
           cells,
           columnBand,
+          bandOrder,
           fontSizeConfidence: 'measured',
           bold: totalWeight > 0 && boldWeight / totalWeight >= 0.55 ? true : undefined,
           italic: totalWeight > 0 && italicWeight / totalWeight >= 0.55 ? true : undefined,
@@ -449,46 +492,65 @@ function buildLinesFromPdfTokens(
     return out;
   };
 
-  if (!isTwoColumn) {
-    return { lines: assembleStream(tokens, 'full'), isTwoColumn: false };
+  interface PdfRowRun {
+    kind: 'full' | 'band';
+    rows: PdfRowTag[];
   }
-
-  const fullTokens: PdfPlacedTokenInput[] = [];
-  const leftTokens: PdfPlacedTokenInput[] = [];
-  const rightTokens: PdfPlacedTokenInput[] = [];
-  for (const t of tokens) {
-    const endX = t.x + t.w;
-    if (t.x < midX - gutterHalf && endX > midX + gutterHalf) {
-      fullTokens.push(t);
-    } else if (endX <= midX + gutterHalf * 0.5) {
-      leftTokens.push(t);
+  const runs: PdfRowRun[] = [];
+  for (const r of taggedRows) {
+    const k = r.side === 'full' ? 'full' : 'band';
+    const prev = runs[runs.length - 1];
+    if (prev && prev.kind === k) {
+      prev.rows.push(r);
     } else {
-      rightTokens.push(t);
+      runs.push({ kind: k, rows: [r] });
     }
   }
 
-  const fullLines = assembleStream(fullTokens, 'full');
-  const leftLines = assembleStream(leftTokens, 'left');
-  const rightLines = assembleStream(rightTokens, 'right');
+  let isTwoColumn = false;
+  let bandSeq = 0;
+  const outLines: SpatialTextLine[] = [];
 
-  const colTop = Math.min(
-    ...leftLines.map((l) => l.topY),
-    ...rightLines.map((l) => l.topY),
-    Infinity
-  );
-  const colBottom = Math.max(
-    ...leftLines.map((l) => l.bottomY),
-    ...rightLines.map((l) => l.bottomY),
-    0
-  );
-  const topFull = fullLines.filter((l) => l.bottomY <= colTop + 8);
-  const bottomFull = fullLines.filter((l) => l.topY >= colBottom - 8);
-  const midFull = fullLines.filter((l) => !topFull.includes(l) && !bottomFull.includes(l));
+  for (const run of runs) {
+    if (run.kind === 'full') {
+      outLines.push(...assembleStream(run.rows.flatMap((r) => r.fullTokens), 'full', bandSeq++));
+      continue;
+    }
 
-  return {
-    lines: [...topFull, ...leftLines, ...midFull, ...rightLines, ...bottomFull],
-    isTwoColumn: true,
-  };
+    const leftRows = run.rows.filter((r) => r.leftTokens.length > 0);
+    const rightRows = run.rows.filter((r) => r.rightTokens.length > 0);
+    const leftTextRows = leftRows.map((r) => r.leftTokens.map((t) => t.str.trim()).join(' ').trim());
+    const rightTextRows = rightRows.map((r) => r.rightTokens.map((t) => t.str.trim()).join(' ').trim());
+    const avgLeftW =
+      leftTextRows.reduce((s, txt) => s + txt.split(/\s+/).filter(Boolean).length, 0) /
+      Math.max(1, leftRows.length);
+    const avgRightW =
+      rightTextRows.reduce((s, txt) => s + txt.split(/\s+/).filter(Boolean).length, 0) /
+      Math.max(1, rightRows.length);
+    const leftQCount = leftTextRows.filter((t) => qPrefixRe.test(t) || t.split(/\s+/).filter(Boolean).length >= 4).length;
+    const rightQCount = rightTextRows.filter((t) => qPrefixRe.test(t) || t.split(/\s+/).filter(Boolean).length >= 4).length;
+    const colOverlapY =
+      leftRows.length > 0 && rightRows.length > 0
+        ? Math.min(Math.max(...leftRows.map((r) => r.y)), Math.max(...rightRows.map((r) => r.y))) -
+          Math.max(Math.min(...leftRows.map((r) => r.y)), Math.min(...rightRows.map((r) => r.y)))
+        : -Infinity;
+
+    const bandIsTwoCol =
+      leftRows.length >= 2 &&
+      rightRows.length >= 2 &&
+      colOverlapY >= -16 &&
+      ((avgLeftW >= 3.0 && avgRightW >= 3.0) || (leftQCount >= 2 && rightQCount >= 2));
+
+    if (bandIsTwoCol) {
+      isTwoColumn = true;
+      outLines.push(...assembleStream(leftRows.flatMap((r) => r.leftTokens), 'left', bandSeq++));
+      outLines.push(...assembleStream(rightRows.flatMap((r) => r.rightTokens), 'right', bandSeq++));
+    } else {
+      outLines.push(...assembleStream(run.rows.flatMap((r) => r.fullTokens), 'full', bandSeq++));
+    }
+  }
+
+  return { lines: outLines, isTwoColumn };
 }
 
 function buildLinesFromOcrBoxes(
@@ -504,48 +566,88 @@ function buildLinesFromOcrBoxes(
 
   const midX = maxX * 0.5;
   const gutter = Math.max(14, maxX * 0.03);
-  const leftRaw: OcrLineBox[] = [];
-  const rightRaw: OcrLineBox[] = [];
-  const fullRaw: OcrLineBox[] = [];
+  const splitGapMin = Math.max(24, medianH * 1.45);
+  const qOrMcqRe = /^((?:Q(?:uestion)?\s*)?\d+[.)]|\([a-z0-9]{1,3}\)|[A-D][.)])\s+[A-Za-z0-9]/i;
 
-  for (const ln of lineBoxes) {
-    if (ln.x1 <= midX + gutter * 0.5 && ln.x1 - ln.x0 < maxX * 0.56) {
-      leftRaw.push(ln);
-    } else if (ln.x0 >= midX - gutter * 0.5 && ln.x1 - ln.x0 < maxX * 0.56) {
-      rightRaw.push(ln);
-    } else {
-      fullRaw.push(ln);
+  const splitOcrLineAtCenterGutter = (ln: OcrLineBox): OcrLineBox[] => {
+    if (!wordBoxes || wordBoxes.length === 0) return [ln];
+    if (ln.x1 - ln.x0 < maxX * 0.45) return [ln];
+    const midY = (ln.y0 + ln.y1) * 0.5;
+    const words = wordBoxes
+      .filter((w) => {
+        const wMidY = (w.y0 + w.y1) * 0.5;
+        return Math.abs(wMidY - midY) <= Math.max(8, medianH * 0.6) && w.x1 >= ln.x0 - 6 && w.x0 <= ln.x1 + 6;
+      })
+      .sort((a, b) => a.x0 - b.x0);
+    if (words.length < 2) return [ln];
+
+    let bestIdx = -1;
+    let bestGap = 0;
+    for (let wi = 0; wi < words.length - 1; wi += 1) {
+      const gap = words[wi + 1].x0 - words[wi].x1;
+      const splitMid = (words[wi].x1 + words[wi + 1].x0) * 0.5;
+      if (
+        gap >= splitGapMin &&
+        splitMid >= maxX * 0.34 &&
+        splitMid <= maxX * 0.66 &&
+        gap > bestGap
+      ) {
+        bestGap = gap;
+        bestIdx = wi;
+      }
     }
-  }
+    if (bestIdx < 0) return [ln];
 
-  const colMinY = Math.max(
-    leftRaw.length > 0 ? Math.min(...leftRaw.map((l) => l.y0)) : Infinity,
-    rightRaw.length > 0 ? Math.min(...rightRaw.map((l) => l.y0)) : Infinity
-  );
-  const colMaxY = Math.min(
-    leftRaw.length > 0 ? Math.max(...leftRaw.map((l) => l.y1)) : -Infinity,
-    rightRaw.length > 0 ? Math.max(...rightRaw.map((l) => l.y1)) : -Infinity
-  );
-  const innerFull =
-    leftRaw.length > 0 && rightRaw.length > 0
-      ? fullRaw.filter((l) => l.y1 >= colMinY - 6 && l.y0 <= colMaxY + 6).length
-      : fullRaw.length;
-  const avgLeftW =
-    leftRaw.reduce((s, l) => s + l.text.trim().split(/\s+/).length, 0) / Math.max(1, leftRaw.length);
-  const avgRightW =
-    rightRaw.reduce((s, l) => s + l.text.trim().split(/\s+/).length, 0) / Math.max(1, rightRaw.length);
-  const isTwoColumn =
-    maxX > 300 &&
-    leftRaw.length >= 2 &&
-    rightRaw.length >= 2 &&
-    colMaxY >= colMinY - 12 &&
-    innerFull <= Math.floor(Math.min(leftRaw.length, rightRaw.length) * 0.35) &&
-    ((lineBoxes.length >= 8 && (avgLeftW >= 3.8 || avgRightW >= 3.8) && leftRaw.length >= 4 && rightRaw.length >= 4) ||
-      (avgLeftW >= 3.5 && avgRightW >= 3.5 && leftRaw.length + rightRaw.length >= 4));
+    const leftWs = words.slice(0, bestIdx + 1);
+    const rightWs = words.slice(bestIdx + 1);
+    const leftText = leftWs.map((w) => w.text.trim()).filter(Boolean).join(' ');
+    const rightText = rightWs.map((w) => w.text.trim()).filter(Boolean).join(' ');
+    if (!leftText || !rightText) return [ln];
+
+    const cellGap = Math.max(18, medianH * 1.15);
+    const countCells = (ws: OcrWordBox[]): number => {
+      let c = 1;
+      for (let k = 0; k < ws.length - 1; k += 1) {
+        if (ws[k + 1].x0 - ws[k].x1 > cellGap) c += 1;
+      }
+      return c;
+    };
+    const isMcqPair = /^[A-D][.)]\s/i.test(leftText) && /^[A-D][.)]\s/i.test(rightText);
+    const isQPair = qOrMcqRe.test(leftText) || qOrMcqRe.test(rightText);
+    if (countCells(leftWs) + countCells(rightWs) >= 3 && !isMcqPair && !isQPair && bestGap < medianH * 3.0) {
+      return [ln];
+    }
+
+    const toBox = (ws: OcrWordBox[], text: string): OcrLineBox => ({
+      text,
+      confidence: ln.confidence,
+      x0: Math.min(...ws.map((w) => w.x0)),
+      y0: Math.min(...ws.map((w) => w.y0)),
+      x1: Math.max(...ws.map((w) => w.x1)),
+      y1: Math.max(...ws.map((w) => w.y1)),
+    });
+    return [toBox(leftWs, leftText), toBox(rightWs, rightText)];
+  };
+
+  const expandedLines = lineBoxes
+    .flatMap(splitOcrLineAtCenterGutter)
+    .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+
+  type OcrSide = 'full' | 'left' | 'right';
+  const tagged = expandedLines.map((ln) => {
+    let side: OcrSide = 'full';
+    if (ln.x1 <= midX + gutter * 0.5 && ln.x1 - ln.x0 < maxX * 0.56) {
+      side = 'left';
+    } else if (ln.x0 >= midX - gutter * 0.5 && ln.x1 - ln.x0 < maxX * 0.56) {
+      side = 'right';
+    }
+    return { ln, side };
+  });
 
   const toSpatialLine = (
     ln: OcrLineBox,
-    columnBand: 'full' | 'left' | 'right'
+    columnBand: 'full' | 'left' | 'right',
+    bandOrder = 0
   ): SpatialTextLine => {
     const midY = (ln.y0 + ln.y1) * 0.5;
     const lineWords = (wordBoxes ?? [])
@@ -639,6 +741,7 @@ function buildLinesFromOcrBoxes(
       confidence: ln.confidence,
       cells: cells.length > 0 ? cells : undefined,
       columnBand,
+      bandOrder,
       fontSizeConfidence: 'estimated',
       bold: totalChars > 0 && boldChars / totalChars >= 0.55 ? true : undefined,
       italic: totalChars > 0 && italicChars / totalChars >= 0.55 ? true : undefined,
@@ -646,42 +749,77 @@ function buildLinesFromOcrBoxes(
     };
   };
 
-  if (!isTwoColumn) {
-    return {
-      lines: lineBoxes
-        .slice()
-        .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)
-        .map((ln) => toSpatialLine(ln, 'full')),
-      isTwoColumn: false,
-    };
+  interface OcrSeg {
+    kind: 'full' | 'band';
+    items: Array<{ ln: OcrLineBox; side: OcrSide }>;
+  }
+  const segments: OcrSeg[] = [];
+  for (const item of tagged) {
+    const k = item.side === 'full' ? 'full' : 'band';
+    const prev = segments[segments.length - 1];
+    if (prev && prev.kind === k) {
+      prev.items.push(item);
+    } else {
+      segments.push({ kind: k, items: [item] });
+    }
   }
 
-  const colTop = Math.min(
-    ...leftRaw.map((l) => l.y0),
-    ...rightRaw.map((l) => l.y0),
-    Infinity
-  );
-  const colBottom = Math.max(
-    ...leftRaw.map((l) => l.y1),
-    ...rightRaw.map((l) => l.y1),
-    0
-  );
-  const topFull = fullRaw.filter((l) => l.y1 <= colTop + 8).sort((a, b) => a.y0 - b.y0);
-  const bottomFull = fullRaw.filter((l) => l.y0 >= colBottom - 8).sort((a, b) => a.y0 - b.y0);
-  const midFull = fullRaw
-    .filter((l) => !topFull.includes(l) && !bottomFull.includes(l))
-    .sort((a, b) => a.y0 - b.y0);
+  let isTwoColumn = false;
+  let bandSeq = 0;
+  const outLines: SpatialTextLine[] = [];
 
-  return {
-    lines: [
-      ...topFull.map((l) => toSpatialLine(l, 'full')),
-      ...leftRaw.slice().sort((a, b) => a.y0 - b.y0).map((l) => toSpatialLine(l, 'left')),
-      ...midFull.map((l) => toSpatialLine(l, 'full')),
-      ...rightRaw.slice().sort((a, b) => a.y0 - b.y0).map((l) => toSpatialLine(l, 'right')),
-      ...bottomFull.map((l) => toSpatialLine(l, 'full')),
-    ],
-    isTwoColumn: true,
-  };
+  for (const seg of segments) {
+    if (seg.kind === 'full') {
+      const b = bandSeq++;
+      for (const it of seg.items) {
+        outLines.push(toSpatialLine(it.ln, 'full', b));
+      }
+      continue;
+    }
+
+    const leftRaw = seg.items.filter((i) => i.side === 'left').map((i) => i.ln);
+    const rightRaw = seg.items.filter((i) => i.side === 'right').map((i) => i.ln);
+    const colMinY = Math.max(
+      leftRaw.length > 0 ? Math.min(...leftRaw.map((l) => l.y0)) : Infinity,
+      rightRaw.length > 0 ? Math.min(...rightRaw.map((l) => l.y0)) : Infinity
+    );
+    const colMaxY = Math.min(
+      leftRaw.length > 0 ? Math.max(...leftRaw.map((l) => l.y1)) : -Infinity,
+      rightRaw.length > 0 ? Math.max(...rightRaw.map((l) => l.y1)) : -Infinity
+    );
+    const avgLeftW =
+      leftRaw.reduce((s, l) => s + l.text.trim().split(/\s+/).length, 0) / Math.max(1, leftRaw.length);
+    const avgRightW =
+      rightRaw.reduce((s, l) => s + l.text.trim().split(/\s+/).length, 0) / Math.max(1, rightRaw.length);
+    const leftQCount = leftRaw.filter((l) => qOrMcqRe.test(l.text.trim()) || l.text.trim().split(/\s+/).length >= 4).length;
+    const rightQCount = rightRaw.filter((l) => qOrMcqRe.test(l.text.trim()) || l.text.trim().split(/\s+/).length >= 4).length;
+
+    const bandIsTwoCol =
+      maxX > 300 &&
+      leftRaw.length >= 2 &&
+      rightRaw.length >= 2 &&
+      colMaxY >= colMinY - medianH * 1.5 &&
+      ((avgLeftW >= 3.0 && avgRightW >= 3.0) || (leftQCount >= 2 && rightQCount >= 2));
+
+    if (bandIsTwoCol) {
+      isTwoColumn = true;
+      const leftRank = bandSeq++;
+      const rightRank = bandSeq++;
+      for (const l of leftRaw.slice().sort((a, b) => a.y0 - b.y0)) {
+        outLines.push(toSpatialLine(l, 'left', leftRank));
+      }
+      for (const l of rightRaw.slice().sort((a, b) => a.y0 - b.y0)) {
+        outLines.push(toSpatialLine(l, 'right', rightRank));
+      }
+    } else {
+      const b = bandSeq++;
+      for (const it of seg.items.slice().sort((a, b2) => a.ln.y0 - b2.ln.y0 || a.ln.x0 - b2.ln.x0)) {
+        outLines.push(toSpatialLine(it.ln, 'full', b));
+      }
+    }
+  }
+
+  return { lines: outLines, isTwoColumn };
 }
 
 /**
@@ -927,22 +1065,57 @@ export function reconstructPageBlocks(
     });
   }
 
-  // Sort events respecting 2-column segmentation (topFull -> leftCol -> rightCol -> bottomFull) or single-column Y order
+  // Sort events respecting banded 2-column reading order or single-column Y order
   if (spatialSource.isTwoColumn) {
-    const colTextEvents = events.filter((e) => e.kind === 'line' && e.columnBand !== 'full');
-    const colTop = Math.min(
-      ...(colTextEvents.length > 0
-        ? colTextEvents
-        : events.filter((e) => e.columnBand !== 'full')
-      ).map((e) => e.topY),
-      Infinity
-    );
-    const bandRank = (ev: StreamEvent): number => {
-      if (ev.columnBand === 'full') return ev.topY <= colTop + 8 ? 0 : 3;
-      if (ev.columnBand === 'left') return 1;
-      return 2;
+    const bandZones: Array<{
+      minY: number;
+      maxY: number;
+      leftRank: number;
+      rightRank: number;
+    }> = [];
+    const seenRanks = new Map<number, { minY: number; maxY: number; side: 'left' | 'right' }>();
+    for (const ln of spatialLines) {
+      if (ln.columnBand === 'full' || ln.bandOrder === undefined) continue;
+      const cur = seenRanks.get(ln.bandOrder);
+      if (cur) {
+        cur.minY = Math.min(cur.minY, ln.topY);
+        cur.maxY = Math.max(cur.maxY, ln.bottomY);
+      } else {
+        seenRanks.set(ln.bandOrder, { minY: ln.topY, maxY: ln.bottomY, side: ln.columnBand });
+      }
+    }
+    const leftEntries = Array.from(seenRanks.entries())
+      .filter(([, v]) => v.side === 'left')
+      .sort((a, b) => a[0] - b[0]);
+    for (const [lRank, lRange] of leftEntries) {
+      const rEntry = seenRanks.get(lRank + 1);
+      if (rEntry && rEntry.side === 'right') {
+        bandZones.push({
+          minY: Math.min(lRange.minY, rEntry.minY),
+          maxY: Math.max(lRange.maxY, rEntry.maxY),
+          leftRank: lRank,
+          rightRank: lRank + 1,
+        });
+      }
+    }
+
+    const resolveRank = (ev: StreamEvent): number => {
+      if (ev.kind === 'line' && ev.line.bandOrder !== undefined) {
+        return ev.line.bandOrder;
+      }
+      if (bandZones.length === 0) return 0;
+      for (const z of bandZones) {
+        if (ev.topY < z.minY - 8) return z.leftRank - 0.5;
+        if (ev.topY <= z.maxY + 8) {
+          if (ev.columnBand === 'left') return z.leftRank;
+          if (ev.columnBand === 'right') return z.rightRank;
+          return z.leftRank - 0.2;
+        }
+      }
+      return bandZones[bandZones.length - 1].rightRank + 0.5;
     };
-    events.sort((a, b) => bandRank(a) - bandRank(b) || a.topY - b.topY);
+
+    events.sort((a, b) => resolveRank(a) - resolveRank(b) || a.topY - b.topY);
   } else {
     events.sort((a, b) => a.topY - b.topY);
   }

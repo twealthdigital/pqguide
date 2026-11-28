@@ -241,6 +241,9 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
   const [ocrCaps, setOcrCaps] = useState<ClientOcrCapabilities | null>(null);
   const ocrEngineModeRef = useRef<OcrEngineMode>('auto');
   const ocrCapsRef = useRef<ClientOcrCapabilities | null>(null);
+  const pendingJobsRef = useRef<Array<{ id: string; input: ScanInputFile; replaceDocId?: string }>>([]);
+  const queueRunningRef = useRef(false);
+  const cancelledIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     ocrEngineModeRef.current = ocrEngineMode;
   }, [ocrEngineMode]);
@@ -313,11 +316,29 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     };
 
     try {
+      let resolvedCaps = ocrCapsRef.current;
+      if (!resolvedCaps) {
+        resolvedCaps = await queryServerOcrCapabilities();
+        if (resolvedCaps) {
+          ocrCapsRef.current = resolvedCaps;
+          setOcrCaps(resolvedCaps);
+        }
+      }
+      if (controller.signal.aborted || cancelledIdsRef.current.has(id)) {
+        patchQueueItem(id, {
+          status: 'cancelled',
+          stage: 'cancelled',
+          stageLabel: 'Scan cancelled cleanly',
+          abortController: undefined,
+        });
+        return;
+      }
+
       const artifact = await scanSingleAcademicInput(inputFile, {
         docId: id,
         signal: controller.signal,
         engineMode: ocrEngineModeRef.current,
-        visionFallback: ocrCapsRef.current?.vision?.available ? 'auto' : 'off',
+        visionFallback: resolvedCaps?.vision?.available ? 'auto' : 'off',
         onProgress,
       });
 
@@ -673,18 +694,64 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
       }
     }
 
-    // Process queue items sequentially so progress & OCR memory stay smooth
-    for (const job of workQueue) {
-      await processSingleQueueItem(job.id, job.input, job.replaceDocId);
+    // Enqueue jobs into shared sequential runner so simultaneous drops & retries never overlap
+    pendingJobsRef.current.push(...workQueue);
+    void drainUploadQueue();
+  };
+
+  const drainUploadQueue = async () => {
+    if (queueRunningRef.current) return;
+    queueRunningRef.current = true;
+    try {
+      while (pendingJobsRef.current.length > 0) {
+        const nextJob = pendingJobsRef.current.shift()!;
+        if (cancelledIdsRef.current.has(nextJob.id)) {
+          cancelledIdsRef.current.delete(nextJob.id);
+          continue;
+        }
+        await processSingleQueueItem(nextJob.id, nextJob.input, nextJob.replaceDocId);
+        cancelledIdsRef.current.delete(nextJob.id);
+      }
+    } finally {
+      queueRunningRef.current = false;
     }
   };
 
+  const handleCancelQueueItem = (item: QueueItem) => {
+    cancelledIdsRef.current.add(item.id);
+    if (item.status === 'processing' && item.abortController) {
+      item.abortController.abort();
+      return;
+    }
+    pendingJobsRef.current = pendingJobsRef.current.filter((j) => j.id !== item.id);
+    patchQueueItem(item.id, {
+      status: 'cancelled',
+      stage: 'cancelled',
+      stageLabel: 'Scan cancelled while queued',
+      abortController: undefined,
+    });
+  };
+
   const handleRetryItem = (item: QueueItem) => {
-    if (!item.inputFile || item.status === 'processing') return;
-    void processSingleQueueItem(item.id, item.inputFile, item.replaceDocId);
+    if (!item.inputFile || item.status === 'processing' || item.status === 'queued') return;
+    cancelledIdsRef.current.delete(item.id);
+    patchQueueItem(item.id, {
+      status: 'queued',
+      stage: 'queued',
+      stageLabel: 'Queued for retry',
+      error: undefined,
+    });
+    pendingJobsRef.current.push({
+      id: item.id,
+      input: item.inputFile,
+      replaceDocId: item.replaceDocId,
+    });
+    void drainUploadQueue();
   };
 
   const handleRemoveItem = (id: string) => {
+    cancelledIdsRef.current.add(id);
+    pendingJobsRef.current = pendingJobsRef.current.filter((j) => j.id !== id);
     setQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
@@ -1057,11 +1124,11 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                           ? 'Pending'
                           : 'Failed'}
                     </span>
-                    {item.status === 'processing' && item.abortController && (
+                    {(item.status === 'processing' || item.status === 'queued') && (
                       <TactileButton
                         variant="light"
                         size="sm"
-                        onClick={() => item.abortController?.abort()}
+                        onClick={() => handleCancelQueueItem(item)}
                       >
                         Cancel
                       </TactileButton>

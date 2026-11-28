@@ -253,7 +253,7 @@ describe('Exact layout-preserving document reconstruction & RBAC isolation', () 
     const p1Q1 = b1.findIndex((b) => b.kind === 'question' && /Newton second law/i.test(b.text ?? ''));
     const p1Tbl = b1.findIndex((b) => b.kind === 'table');
     const p1Q2 = b1.findIndex((b) => b.kind === 'question' && /kinetic energy/i.test(b.text ?? ''));
-    const p1Footer = b1.findIndex((b) => b.kind === 'footer' && /Page 1 of 2/i.test(b.text ?? ''));
+    const p1Footer = b1.findIndex((b) => (b.kind === 'footer' || b.kind === 'page_number') && /Page 1 of 2/i.test(b.text ?? ''));
 
     assert.ok(p1Heading >= 0 && p1Para > p1Heading && p1Q1 > p1Para);
     assert.ok(p1Tbl > p1Q1 && p1Tbl < p1Q2, `PDF Page 1 table must sit between Q1 and Q2 (got p1Q1=${p1Q1}, p1Tbl=${p1Tbl}, p1Q2=${p1Q2})`);
@@ -265,7 +265,7 @@ describe('Exact layout-preserving document reconstruction & RBAC isolation', () 
     const p2Q3 = b2.findIndex((b) => b.kind === 'question' && /right triangle/i.test(b.text ?? ''));
     const p2Diag = b2.findIndex((b) => b.kind === 'diagram');
     const p2Q4 = b2.findIndex((b) => b.kind === 'question' && /Explain your answer/i.test(b.text ?? ''));
-    const p2Footer = b2.findIndex((b) => b.kind === 'footer' && /Page 2 of 2/i.test(b.text ?? ''));
+    const p2Footer = b2.findIndex((b) => (b.kind === 'footer' || b.kind === 'page_number') && /Page 2 of 2/i.test(b.text ?? ''));
 
     assert.ok(p2Header === 0, 'Repeated running header on Page 2 must be preserved at top of Page 2');
     assert.ok(p2Q3 > p2Header);

@@ -1287,9 +1287,19 @@ export async function extractRasterDiagramsFromGrayscale(params: {
       fillRatio >= 0.015 &&
       fillRatio <= 0.68;
 
+    const isStrongHeaderEmblem =
+      isCompactHeaderEmblem &&
+      c.maxY <= ah * 0.26 &&
+      cw <= aw * 0.22 &&
+      ch <= ah * 0.16 &&
+      fillRatio >= 0.16;
+
     if (!isDiagramComp && !isCompactHeaderEmblem) continue;
     if (overlapsExcluded(c.minX / scale, c.minY / scale, fullW, fullH)) continue;
-    figureBoxes.push({ ...c, isHeaderLogo: isCompactHeaderEmblem && !isDiagramComp });
+    figureBoxes.push({
+      ...c,
+      isHeaderLogo: isCompactHeaderEmblem && (!isDiagramComp || isStrongHeaderEmblem),
+    });
   }
 
   if (figureBoxes.length === 0) return [];

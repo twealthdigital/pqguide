@@ -145,6 +145,7 @@ interface PooledWorkerSlot {
   worker: TesseractWorker | null;
   lang: string;
   initPromise: Promise<TesseractWorker> | null;
+  initEpoch: number;
   busy: boolean;
   onProgress?: (pct: number, statusText: string) => void;
 }
@@ -155,9 +156,14 @@ const workerPool: PooledWorkerSlot[] = Array.from({ length: OCR_POOL_SIZE }, (_,
   worker: null,
   lang: 'eng',
   initPromise: null,
+  initEpoch: 0,
   busy: false,
 }));
-const waiterQueue: Array<(slot: PooledWorkerSlot) => void> = [];
+const waiterQueue: Array<{
+  resolve: (slot: PooledWorkerSlot) => void;
+  reject: (err: unknown) => void;
+  cleanup?: () => void;
+}> = [];
 
 async function resolveNodeTesseractOptions(lang = 'eng'): Promise<Record<string, unknown>> {
   const isNodeRuntime =
@@ -226,7 +232,7 @@ async function resolveNodeTesseractOptions(lang = 'eng'): Promise<Record<string,
       return { cachePath };
     }
 
-    // Multi-language (`eng+yor`): stage traineddata files in one shared temp directory so Tesseract loads offline
+    // Multi-language (`eng+yor`): atomically stage traineddata files in one shared temp directory
     const combinedDir = path.join(os.tmpdir(), 'pqguide-tessdata-combined');
     fs.mkdirSync(combinedDir, { recursive: true });
     let allFound = true;
@@ -238,7 +244,22 @@ async function resolveNodeTesseractOptions(lang = 'eng'): Promise<Record<string,
       }
       const dst = path.join(combinedDir, `${code}.traineddata.gz`);
       if (!fs.existsSync(dst)) {
-        fs.copyFileSync(src, dst);
+        const tmpDst = `${dst}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 7)}`;
+        try {
+          fs.copyFileSync(src, tmpDst);
+          if (!fs.existsSync(dst)) {
+            fs.renameSync(tmpDst, dst);
+          } else {
+            fs.unlinkSync(tmpDst);
+          }
+        } catch {
+          try {
+            if (fs.existsSync(tmpDst)) fs.unlinkSync(tmpDst);
+          } catch {
+            // Ignore cleanup failure
+          }
+          if (!fs.existsSync(dst)) allFound = false;
+        }
       }
     }
     if (allFound) {
@@ -257,19 +278,25 @@ async function resolveNodeTesseractOptions(lang = 'eng'): Promise<Record<string,
 
 async function initSlotWorker(
   slot: PooledWorkerSlot,
-  lang = 'eng'
+  lang = 'eng',
+  signal?: AbortSignal
 ): Promise<TesseractWorker> {
+  throwIfAborted(signal);
   const targetLang = lang.trim() || 'eng';
   if (slot.worker && slot.lang === targetLang) return slot.worker;
-  if (slot.worker && slot.lang !== targetLang) {
+  if ((slot.worker && slot.lang !== targetLang) || (slot.initPromise && slot.lang !== targetLang)) {
     await terminateSlotWorker(slot);
   }
   if (!slot.initPromise || slot.lang !== targetLang) {
+    const myEpoch = ++slot.initEpoch;
     slot.lang = targetLang;
     slot.initPromise = resolveNodeTesseractOptions(targetLang)
       .then((nodeOpts) =>
         createWorker(targetLang, undefined, {
           ...nodeOpts,
+          errorHandler: (_workerErr: unknown) => {
+            // Rejection already propagates through the active job promise; suppress unhandled MessagePort rethrow.
+          },
           logger: (msg: { status?: string; progress?: number }) => {
             if (!slot.onProgress) return;
             if (msg.status === 'recognizing text' && typeof msg.progress === 'number') {
@@ -287,34 +314,86 @@ async function initSlotWorker(
         })
       )
       .then(async (worker) => {
+        if (slot.initEpoch !== myEpoch) {
+          await worker.terminate().catch(() => {});
+          throw new DOMException('OCR worker initialization cancelled.', 'AbortError');
+        }
         await worker.setParameters({
           user_defined_dpi: '300',
           preserve_interword_spaces: '1',
         });
+        if (slot.initEpoch !== myEpoch) {
+          await worker.terminate().catch(() => {});
+          throw new DOMException('OCR worker initialization cancelled.', 'AbortError');
+        }
         slot.worker = worker;
         slot.initPromise = null;
         return worker;
       })
       .catch((err) => {
-        slot.worker = null;
-        slot.initPromise = null;
+        if (slot.initEpoch === myEpoch) {
+          slot.worker = null;
+          slot.initPromise = null;
+        }
         throw err;
       });
   }
-  return slot.initPromise;
+
+  if (!signal) return slot.initPromise;
+
+  let onAbort: (() => void) | undefined;
+  try {
+    const abortPromise = new Promise<never>((_, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException('OCR recognition cancelled.', 'AbortError'));
+        return;
+      }
+      onAbort = () => reject(new DOMException('OCR recognition cancelled.', 'AbortError'));
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return await Promise.race([slot.initPromise, abortPromise]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
-async function acquireWorkerSlot(): Promise<PooledWorkerSlot> {
+async function acquireWorkerSlot(signal?: AbortSignal): Promise<PooledWorkerSlot> {
+  throwIfAborted(signal);
   const idle = workerPool.find((s) => !s.busy);
   if (idle) {
     idle.busy = true;
     return idle;
   }
-  return new Promise<PooledWorkerSlot>((resolve) => {
-    waiterQueue.push((slot) => {
-      slot.busy = true;
-      resolve(slot);
-    });
+  return new Promise<PooledWorkerSlot>((resolve, reject) => {
+    const entry: {
+      resolve: (slot: PooledWorkerSlot) => void;
+      reject: (err: unknown) => void;
+      cleanup?: () => void;
+    } = {
+      resolve: (slot) => {
+        entry.cleanup?.();
+        slot.busy = true;
+        resolve(slot);
+      },
+      reject: (err) => {
+        entry.cleanup?.();
+        reject(err);
+      },
+    };
+    if (signal) {
+      const onAbort = () => {
+        const idx = waiterQueue.indexOf(entry);
+        if (idx >= 0) waiterQueue.splice(idx, 1);
+        entry.reject(new DOMException('OCR recognition cancelled while queued.', 'AbortError'));
+      };
+      if (signal.aborted) {
+        reject(new DOMException('OCR recognition cancelled while queued.', 'AbortError'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      entry.cleanup = () => signal.removeEventListener('abort', onAbort);
+    }
+    waiterQueue.push(entry);
   });
 }
 
@@ -322,13 +401,14 @@ function releaseWorkerSlot(slot: PooledWorkerSlot): void {
   slot.onProgress = undefined;
   const next = waiterQueue.shift();
   if (next) {
-    next(slot);
+    next.resolve(slot);
   } else {
     slot.busy = false;
   }
 }
 
 async function terminateSlotWorker(slot: PooledWorkerSlot): Promise<void> {
+  slot.initEpoch += 1;
   const existing = slot.worker;
   slot.worker = null;
   slot.initPromise = null;
@@ -342,6 +422,10 @@ async function terminateSlotWorker(slot: PooledWorkerSlot): Promise<void> {
 }
 
 export async function shutdownOcrWorkerPool(): Promise<void> {
+  while (waiterQueue.length > 0) {
+    const waiter = waiterQueue.shift();
+    waiter?.reject(new DOMException('OCR worker pool shut down.', 'AbortError'));
+  }
   for (const slot of workerPool) {
     await terminateSlotWorker(slot);
     slot.busy = false;
@@ -514,23 +598,68 @@ function analyzeBlocksAndOrder(
     for (const para of blk.paragraphs ?? []) {
       for (const ln of para.lines ?? []) {
         const cleanLn = applyConservativeOcrRepairs((ln.text ?? '').trim()).text;
-        if (cleanLn) {
-          lines.push(ln);
-          if (ln.bbox?.x1 && ln.bbox.x1 > maxX) maxX = ln.bbox.x1;
-          if (ln.bbox) {
+        const lnHeight = ln.bbox ? Math.max(8, ln.bbox.y1 - ln.bbox.y0) : 16;
+        const rawLineWords = (ln.words ?? []).filter((w) => (w.text ?? '').trim() && w.bbox);
+
+        // Trim isolated far-left/far-right pure symbol noise (such as emblem/rule bleed adjacent to headings)
+        let keptWords = rawLineWords.slice();
+        while (
+          keptWords.length >= 2 &&
+          !/[A-Za-z0-9]/.test(keptWords[0].text ?? '') &&
+          (keptWords[1].bbox!.x0 - keptWords[0].bbox!.x1 > Math.max(16, lnHeight * 0.75))
+        ) {
+          keptWords = keptWords.slice(1);
+        }
+        while (
+          keptWords.length >= 2 &&
+          !/[A-Za-z0-9]/.test(keptWords[keptWords.length - 1].text ?? '') &&
+          (keptWords[keptWords.length - 1].bbox!.x0 - keptWords[keptWords.length - 2].bbox!.x1 > Math.max(16, lnHeight * 0.75))
+        ) {
+          keptWords = keptWords.slice(0, -1);
+        }
+
+        const effectiveCleanLn =
+          keptWords.length > 0 && keptWords.length < rawLineWords.length
+            ? applyConservativeOcrRepairs(keptWords.map((w) => (w.text ?? '').trim()).join(' ')).text
+            : cleanLn;
+
+        const trimmedBbox =
+          keptWords.length > 0 && keptWords.length < rawLineWords.length
+            ? {
+                x0: Math.min(...keptWords.map((w) => w.bbox!.x0)),
+                y0: Math.min(...keptWords.map((w) => w.bbox!.y0)),
+                x1: Math.max(...keptWords.map((w) => w.bbox!.x1)),
+                y1: Math.max(...keptWords.map((w) => w.bbox!.y1)),
+              }
+            : ln.bbox;
+
+        const effectiveLn: TesseractLineNode =
+          keptWords.length < rawLineWords.length
+            ? {
+                ...ln,
+                text: effectiveCleanLn,
+                bbox: trimmedBbox,
+                words: keptWords,
+              }
+            : ln;
+
+        if (effectiveCleanLn) {
+          lines.push(effectiveLn);
+          if (trimmedBbox?.x1 && trimmedBbox.x1 > maxX) maxX = trimmedBbox.x1;
+          if (trimmedBbox) {
             lineBoxes.push({
-              text: cleanLn,
+              text: effectiveCleanLn,
               confidence: Number.isFinite(ln.confidence) ? Math.round(ln.confidence!) : 85,
-              x0: ln.bbox.x0,
-              y0: ln.bbox.y0,
-              x1: ln.bbox.x1,
-              y1: ln.bbox.y1,
+              x0: trimmedBbox.x0,
+              y0: trimmedBbox.y0,
+              x1: trimmedBbox.x1,
+              y1: trimmedBbox.y1,
             });
           }
         }
-        const lineY0 = ln.bbox?.y0 ?? 0;
-        const lineY1 = ln.bbox?.y1 ?? 0;
-        for (const w of ln.words ?? []) {
+        const lineY0 = trimmedBbox?.y0 ?? ln.bbox?.y0 ?? 0;
+        const lineY1 = trimmedBbox?.y1 ?? ln.bbox?.y1 ?? 0;
+        for (const w of keptWords) {
           const wt = (w.text ?? '').trim();
           if (!wt || !w.bbox) continue;
           const { x0, y0, x1, y1 } = w.bbox;
@@ -597,87 +726,207 @@ function analyzeBlocksAndOrder(
     }
   }
 
-  // Reorder 2-column dense scanned prose layouts when a clean central vertical split exists
+  // Reorder 2-column prose/MCQ bands (splitting horizontally-merged baselines at the central gutter)
+  // while leaving bordered/multi-column tables outside 2-column bands intact.
   let orderedText = fallbackText;
-  let detectedTwoColumnProse = false;
+  const twoColRanges: Array<{ minY: number; maxY: number }> = [];
 
-  if (lines.length >= 8 && maxX > 300) {
+  if (lines.length >= 4 && maxX > 300) {
+    const lineHeights = lines
+      .map((l) => (l.bbox ? Math.max(8, l.bbox.y1 - l.bbox.y0) : 16))
+      .sort((a, b) => a - b);
+    const medianH = lineHeights[Math.floor(lineHeights.length * 0.5)] || 16;
     const midX = maxX * 0.5;
     const gutter = Math.max(14, maxX * 0.03);
-    const leftLines: TesseractLineNode[] = [];
-    const rightLines: TesseractLineNode[] = [];
-    const fullLines: TesseractLineNode[] = [];
+    const splitGapMin = Math.max(24, medianH * 1.45);
+    const qOrMcqRe = /^((?:Q(?:uestion)?\s*)?\d+[.)]|\([a-z0-9]{1,3}\)|[A-D][.)])\s+[A-Za-z0-9]/i;
 
-    for (const ln of lines) {
+    const splitLineAtCenterGutter = (ln: TesseractLineNode): TesseractLineNode[] => {
+      const words = (ln.words ?? [])
+        .filter((w) => (w.text ?? '').trim() && w.bbox)
+        .sort((a, b) => a.bbox!.x0 - b.bbox!.x0);
+      if (words.length < 2 || !ln.bbox) return [ln];
+      if (ln.bbox.x1 - ln.bbox.x0 < maxX * 0.45) return [ln];
+
+      let bestIdx = -1;
+      let bestGap = 0;
+      for (let wi = 0; wi < words.length - 1; wi += 1) {
+        const leftEnd = words[wi].bbox!.x1;
+        const rightStart = words[wi + 1].bbox!.x0;
+        const gap = rightStart - leftEnd;
+        const splitMid = (leftEnd + rightStart) * 0.5;
+        if (
+          gap >= splitGapMin &&
+          splitMid >= maxX * 0.34 &&
+          splitMid <= maxX * 0.66 &&
+          gap > bestGap
+        ) {
+          bestGap = gap;
+          bestIdx = wi;
+        }
+      }
+      if (bestIdx < 0) return [ln];
+
+      const leftWords = words.slice(0, bestIdx + 1);
+      const rightWords = words.slice(bestIdx + 1);
+      const leftText = cleanBorderArtifact(leftWords.map((w) => (w.text ?? '').trim()).join(' '));
+      const rightText = cleanBorderArtifact(rightWords.map((w) => (w.text ?? '').trim()).join(' '));
+      if (!leftText || !rightText) return [ln];
+
+      // Check internal horizontal cell gaps so 3+ column non-MCQ tables are not split into 2 columns
+      const cellGap = Math.max(18, medianH * 1.15);
+      const countSideCells = (ws: typeof words): number => {
+        let cells = 1;
+        for (let k = 0; k < ws.length - 1; k += 1) {
+          if (ws[k + 1].bbox!.x0 - ws[k].bbox!.x1 > cellGap) cells += 1;
+        }
+        return cells;
+      };
+      const leftCells = countSideCells(leftWords);
+      const rightCells = countSideCells(rightWords);
+      const isMcqSidePair = /^[A-D][.)]\s/i.test(leftText) && /^[A-D][.)]\s/i.test(rightText);
+      const isQuestionPair = qOrMcqRe.test(leftText) || qOrMcqRe.test(rightText);
+      if (leftCells + rightCells >= 3 && !isMcqSidePair && !isQuestionPair && bestGap < medianH * 3.0) {
+        return [ln];
+      }
+
+      const buildHalf = (ws: typeof words, text: string): TesseractLineNode => ({
+        text,
+        confidence: ln.confidence,
+        bbox: {
+          x0: Math.min(...ws.map((w) => w.bbox!.x0)),
+          y0: Math.min(...ws.map((w) => w.bbox!.y0)),
+          x1: Math.max(...ws.map((w) => w.bbox!.x1)),
+          y1: Math.max(...ws.map((w) => w.bbox!.y1)),
+        },
+        words: ws,
+      });
+
+      return [buildHalf(leftWords, leftText), buildHalf(rightWords, rightText)];
+    };
+
+    const expandedLines = lines
+      .flatMap(splitLineAtCenterGutter)
+      .sort((a, b) => (a.bbox?.y0 ?? 0) - (b.bbox?.y0 ?? 0) || (a.bbox?.x0 ?? 0) - (b.bbox?.x0 ?? 0));
+
+    type BandLineSide = 'full' | 'left' | 'right';
+    const tagged = expandedLines.map((ln) => {
       const x0 = ln.bbox?.x0 ?? 0;
       const x1 = ln.bbox?.x1 ?? maxX;
-      if (x1 <= midX + gutter * 0.5 && x1 - x0 < maxX * 0.56) {
-        leftLines.push(ln);
-      } else if (x0 >= midX - gutter * 0.5 && x1 - x0 < maxX * 0.56) {
-        rightLines.push(ln);
+      const w = x1 - x0;
+      let side: BandLineSide = 'full';
+      if (x1 <= midX + gutter * 0.5 && w < maxX * 0.56) {
+        side = 'left';
+      } else if (x0 >= midX - gutter * 0.5 && w < maxX * 0.56) {
+        side = 'right';
+      }
+      return { ln, side };
+    });
+
+    interface Segment {
+      kind: 'full' | 'band';
+      items: Array<{ ln: TesseractLineNode; side: BandLineSide }>;
+    }
+    const segments: Segment[] = [];
+    for (const item of tagged) {
+      if (item.side === 'full') {
+        segments.push({ kind: 'full', items: [item] });
       } else {
-        fullLines.push(ln);
+        const prev = segments[segments.length - 1];
+        if (prev && prev.kind === 'band') {
+          prev.items.push(item);
+        } else {
+          segments.push({ kind: 'band', items: [item] });
+        }
       }
     }
 
-    const avgWordsLeft =
-      leftLines.reduce((s, l) => s + (l.text ?? '').trim().split(/\s+/).length, 0) /
-      Math.max(1, leftLines.length);
-    const avgWordsRight =
-      rightLines.reduce((s, l) => s + (l.text ?? '').trim().split(/\s+/).length, 0) /
-      Math.max(1, rightLines.length);
-    // Only treat as 2-column prose layout if columns contain multi-word prose lines (not short table cells)
-    const looksLikeProseColumns = avgWordsLeft >= 3.8 || avgWordsRight >= 3.8;
-
-    const colTopY = Math.min(
-      ...leftLines.map((l) => l.bbox?.y0 ?? Infinity),
-      ...rightLines.map((l) => l.bbox?.y0 ?? Infinity)
-    );
-    const colBottomY = Math.max(
-      ...leftLines.map((l) => l.bbox?.y1 ?? 0),
-      ...rightLines.map((l) => l.bbox?.y1 ?? 0)
-    );
-    const topFull = fullLines.filter((l) => (l.bbox?.y1 ?? 0) <= colTopY + 8);
-    const bottomFull = fullLines.filter((l) => (l.bbox?.y0 ?? 0) >= colBottomY - 8);
-    const midFull = fullLines.filter((l) => !topFull.includes(l) && !bottomFull.includes(l));
-
-    if (
-      looksLikeProseColumns &&
-      leftLines.length >= 4 &&
-      rightLines.length >= 4 &&
-      midFull.length <= Math.max(2, Math.floor(Math.min(leftLines.length, rightLines.length) * 0.45))
-    ) {
-      const sortByY = (arr: TesseractLineNode[]) =>
-        arr
-          .slice()
-          .sort((a, b) => (a.bbox?.y0 ?? 0) - (b.bbox?.y0 ?? 0))
-          .map((l) => (l.text ?? '').trim())
-          .filter(Boolean)
-          .join('\n');
-
-      const rebuilt = [
-        sortByY(topFull),
-        sortByY(leftLines),
-        sortByY(midFull),
-        sortByY(rightLines),
-        sortByY(bottomFull),
-      ]
+    const sortByY = (arr: TesseractLineNode[]) =>
+      arr
+        .slice()
+        .sort((a, b) => (a.bbox?.y0 ?? 0) - (b.bbox?.y0 ?? 0))
+        .map((l) => (l.text ?? '').trim())
         .filter(Boolean)
-        .join('\n\n');
-      if (rebuilt.trim().length > fallbackText.trim().length * 0.8) {
+        .join('\n');
+
+    const rebuiltParts: string[] = [];
+    let anyTwoColBand = false;
+
+    for (const seg of segments) {
+      if (seg.kind === 'full') {
+        const t = cleanBorderArtifact((seg.items[0].ln.text ?? '').trim());
+        if (t) rebuiltParts.push(t);
+        continue;
+      }
+
+      const leftItems = seg.items.filter((i) => i.side === 'left').map((i) => i.ln);
+      const rightItems = seg.items.filter((i) => i.side === 'right').map((i) => i.ln);
+      const avgLeft =
+        leftItems.reduce((s, l) => s + (l.text ?? '').trim().split(/\s+/).length, 0) /
+        Math.max(1, leftItems.length);
+      const avgRight =
+        rightItems.reduce((s, l) => s + (l.text ?? '').trim().split(/\s+/).length, 0) /
+        Math.max(1, rightItems.length);
+      const proseQLeft = leftItems.filter(
+        (l) => qOrMcqRe.test((l.text ?? '').trim()) || (l.text ?? '').trim().split(/\s+/).length >= 4
+      ).length;
+      const proseQRight = rightItems.filter(
+        (l) => qOrMcqRe.test((l.text ?? '').trim()) || (l.text ?? '').trim().split(/\s+/).length >= 4
+      ).length;
+
+      const colOverlapY =
+        leftItems.length > 0 && rightItems.length > 0
+          ? Math.min(Math.max(...leftItems.map((l) => l.bbox?.y1 ?? 0)), Math.max(...rightItems.map((l) => l.bbox?.y1 ?? 0))) -
+            Math.max(Math.min(...leftItems.map((l) => l.bbox?.y0 ?? Infinity)), Math.min(...rightItems.map((l) => l.bbox?.y0 ?? Infinity)))
+          : -Infinity;
+
+      const isBandTwoCol =
+        leftItems.length >= 2 &&
+        rightItems.length >= 2 &&
+        colOverlapY >= -medianH * 1.5 &&
+        ((avgLeft >= 3.0 && avgRight >= 3.0) || (proseQLeft >= 2 && proseQRight >= 2));
+
+      if (isBandTwoCol) {
+        anyTwoColBand = true;
+        twoColRanges.push({
+          minY: Math.min(...seg.items.map((i) => i.ln.bbox?.y0 ?? Infinity)),
+          maxY: Math.max(...seg.items.map((i) => i.ln.bbox?.y1 ?? 0)),
+        });
+        const lText = sortByY(leftItems);
+        const rText = sortByY(rightItems);
+        if (lText) rebuiltParts.push(lText);
+        if (rText) rebuiltParts.push(rText);
+      } else {
+        const bandText = sortByY(seg.items.map((i) => i.ln));
+        if (bandText) rebuiltParts.push(bandText);
+      }
+    }
+
+    if (anyTwoColBand) {
+      const rebuilt = rebuiltParts.filter(Boolean).join('\n\n');
+      const rebuiltNonWs = rebuilt.replace(/\s+/g, '').length;
+      const fallbackNonWs = fallbackText.replace(/\s+/g, '').length;
+      if (rebuiltNonWs > fallbackNonWs * 0.72) {
         orderedText = rebuilt;
-        detectedTwoColumnProse = true;
       }
     }
   }
 
-  // Coordinate-based table reconstruction across all word bboxes (handles 2+ column & simple tables)
-  if (!detectedTwoColumnProse && allWords.length >= 4) {
-    const heights = allWords.map((w) => w.y1 - w.y0).sort((a, b) => a - b);
+  // Coordinate-based table reconstruction across non-2-column word bboxes
+  const wordsForTables =
+    twoColRanges.length > 0
+      ? allWords.filter((w) => {
+          const wy = (w.y0 + w.y1) * 0.5;
+          return !twoColRanges.some((r) => wy >= r.minY - 6 && wy <= r.maxY + 6);
+        })
+      : allWords;
+
+  if (twoColRanges.length === 0 && wordsForTables.length >= 4) {
+    const heights = wordsForTables.map((w) => w.y1 - w.y0).sort((a, b) => a - b);
     const medianH = Math.max(10, heights[Math.floor(heights.length * 0.5)] || 18);
     const rowTol = Math.max(7, medianH * 0.55);
 
-    const wordsByY = allWords
+    const wordsByY = wordsForTables
       .slice()
       .sort((a, b) => (a.y0 + a.y1) * 0.5 - (b.y0 + b.y1) * 0.5 || a.x0 - b.x0);
 
@@ -753,6 +1002,13 @@ function analyzeBlocksAndOrder(
         rg.cells.length;
       if (avgWords > 6.5) return false;
       if (rg.rawLine.length > 165) return false;
+      if (
+        rg.cells.length === 2 &&
+        (/^((?:Q(?:uestion)?\s*)?\d+[.)]|Question\s+\d+[:.)]?)\s+[A-Za-z]/i.test(rg.cells[0].text) ||
+          /^((?:Q(?:uestion)?\s*)?\d+[.)]|Question\s+\d+[:.)]?)\s+[A-Za-z]/i.test(rg.cells[1].text))
+      ) {
+        return false;
+      }
       // Avoid merging numbered MCQ option rows like "A. Alpha   B. Beta" unless >2 aligned rows exist
       const looksLikeMcqPair =
         rg.cells.length === 2 &&
@@ -884,10 +1140,10 @@ async function runPooledRecognition(params: {
   lineBoxes: OcrLineBox[];
 }> {
   throwIfAborted(params.signal);
-  const slot = await acquireWorkerSlot();
+  const slot = await acquireWorkerSlot(params.signal);
   try {
     throwIfAborted(params.signal);
-    const worker = await initSlotWorker(slot, params.lang || 'eng');
+    const worker = await initSlotWorker(slot, params.lang || 'eng', params.signal);
     throwIfAborted(params.signal);
     await worker.setParameters({
       tessedit_pageseg_mode: params.psm,
@@ -897,6 +1153,7 @@ async function runPooledRecognition(params: {
 
     slot.onProgress = params.onProgress;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -913,11 +1170,8 @@ async function runPooledRecognition(params: {
               reject(new DOMException('OCR recognition cancelled.', 'AbortError'));
               return;
             }
-            params.signal?.addEventListener(
-              'abort',
-              () => reject(new DOMException('OCR recognition cancelled.', 'AbortError')),
-              { once: true }
-            );
+            onAbort = () => reject(new DOMException('OCR recognition cancelled.', 'AbortError'));
+            params.signal?.addEventListener('abort', onAbort, { once: true });
           })
         : null;
 
@@ -941,12 +1195,15 @@ async function runPooledRecognition(params: {
       const effectiveConf = metrics.alnumChars < 6 ? 0 : rawConf;
       return { text: cleaned, confidence: effectiveConf, uncertainSpans, wordBoxes, lineBoxes };
     } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        await terminateSlotWorker(slot);
+      // Terminate worker on ALL failures including AbortError and timeout so non-cancellable WASM recognize() never leaks into subsequent scans
+      await terminateSlotWorker(slot);
+      if (err instanceof Error || (err as { name?: string })?.name === 'AbortError') {
+        throw err;
       }
-      throw err;
+      throw new Error(typeof err === 'string' && err.trim() ? err : 'OCR recognition failed.');
     } finally {
       if (timer) clearTimeout(timer);
+      if (onAbort) params.signal?.removeEventListener('abort', onAbort);
     }
   } finally {
     releaseWorkerSlot(slot);
@@ -1210,6 +1467,12 @@ export async function recognizeWithTesseractPool(
           }
         } else if (sRes.providerAvailable && sRes.error) {
           warnings.push(`Surya OCR unavailable for this page (${sRes.error}); falling back to Tesseract pool.`);
+        } else if (!sRes.ok && (input.engineMode === 'surya' || input.engineMode === 'hybrid')) {
+          warnings.push(
+            sRes.error
+              ? `Surya OCR service unavailable (${sRes.error}); falling back to local Tesseract pool.`
+              : 'Surya OCR service unavailable; falling back to local Tesseract pool.'
+          );
         }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') throw err;

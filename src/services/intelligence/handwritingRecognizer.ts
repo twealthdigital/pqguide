@@ -300,6 +300,9 @@ export async function analyzeHandwritingRegions(
 
   const bands = analyzeLineBands(gray, width, height, wordBoxes, lineBoxes);
   const regions: HandwritingRegion[] = [];
+  let adapterUsedCount = 0;
+  let adapterFailureCount = 0;
+  let lastAdapterError = '';
 
   for (let i = 0; i < bands.length; i += 1) {
     const b = bands[i];
@@ -338,26 +341,32 @@ export async function analyzeHandwritingRegions(
     };
 
     if (adapter) {
-      const adapterResult = await adapter.recognizeRegion({
-        gray,
-        width,
-        height,
-        bbox,
-      });
-      regions.push({
-        id: `p${pageNumber}-htr-${i + 1}`,
-        pageNumber,
-        bbox,
-        classification,
-        extractedText: adapterResult.unreadable
-          ? '[unreadable handwriting]'
-          : adapterResult.text || '[unreadable handwriting]',
-        confidence: adapterResult.confidence,
-        uncertainWords: adapterResult.uncertainWords,
-        unreadable: adapterResult.unreadable || !adapterResult.text.trim(),
-        note: `Processed via external HTR adapter (${adapter.name}).`,
-      });
-      continue;
+      try {
+        const adapterResult = await adapter.recognizeRegion({
+          gray,
+          width,
+          height,
+          bbox,
+        });
+        adapterUsedCount += 1;
+        regions.push({
+          id: `p${pageNumber}-htr-${i + 1}`,
+          pageNumber,
+          bbox,
+          classification,
+          extractedText: adapterResult.unreadable
+            ? '[unreadable handwriting]'
+            : adapterResult.text || '[unreadable handwriting]',
+          confidence: adapterResult.confidence,
+          uncertainWords: adapterResult.uncertainWords,
+          unreadable: adapterResult.unreadable || !adapterResult.text.trim(),
+          note: `Processed via external HTR adapter (${adapter.name}).`,
+        });
+        continue;
+      } catch (err) {
+        adapterFailureCount += 1;
+        lastAdapterError = err instanceof Error ? err.message : String(err);
+      }
     }
 
     // Without a dedicated local HTR neural model (e.g., TrOCR / CRNN), never fabricate cursive text.
@@ -386,7 +395,9 @@ export async function analyzeHandwritingRegions(
       uncertainWords: b.uncertainWords,
       unreadable,
       note:
-        'Printed-assist OCR is unreliable for cursive handwriting; dedicated local HTR weights are required for high-accuracy cursive transcription.',
+        adapter && adapterFailureCount > 0
+          ? `External HTR adapter (${adapter.name}) failed (${lastAdapterError || 'error'}); fell back to local morphological detection and printed-assist OCR.`
+          : 'Printed-assist OCR is unreliable for cursive handwriting; dedicated local HTR weights are required for high-accuracy cursive transcription.',
     });
   }
 
@@ -420,21 +431,25 @@ export async function analyzeHandwritingRegions(
   const detected = regions.length > 0;
   const uncertainCount = regions.filter((r) => r.uncertainWords.length > 0 || r.classification !== 'handwritten').length;
   const unreadableCount = regions.filter((r) => r.unreadable).length;
+  const allAdapterUsed = Boolean(adapter) && adapterUsedCount > 0 && adapterFailureCount === 0;
+  const partialAdapterFallback = Boolean(adapter) && adapterFailureCount > 0;
 
   return {
     detected,
-    engineUsed: adapter
+    engineUsed: allAdapterUsed
       ? 'external_htr_adapter'
       : detected
       ? 'morphological_detector_plus_tesseract_assist'
       : 'none',
     engineStatus: !detected
       ? 'skipped_not_applicable'
-      : adapter
+      : allAdapterUsed
       ? 'executed'
       : 'model_unavailable_partial',
     missingModelNote:
-      detected && !adapter
+      detected && partialAdapterFallback
+        ? `External HTR adapter failed (${lastAdapterError || 'service unavailable'}); fell back cleanly to local morphological stroke detection and printed-assist OCR without inventing cursive text.`
+        : detected && !adapter
         ? configuredExternalDir
           ? `HTR_MODEL_DIR (${configuredExternalDir}) is set, but no active runtime HTR adapter was attached; ordinary Tesseract cannot reliably read cursive handwriting.`
           : 'Dedicated local handwriting neural model (e.g., TrOCR / HTR_MODEL_DIR) is not bundled. Morphological handwritten stroke regions and low-confidence marks are flagged honestly without guessing unreadable text.'

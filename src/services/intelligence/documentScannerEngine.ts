@@ -818,62 +818,113 @@ export function extractPdfPageStructuredText(
     };
   }
 
-  // Detect 2-column reading layout: significant prose/question tokens strictly left/right of central gutter
+  // Cluster into horizontal baseline rows first so crossing lines & 3+ col tables stay intact
   const midX = pageWidth * 0.5;
   const gutterHalf = Math.max(12, pageWidth * 0.035);
-  const leftTokensOnly: PlacedToken[] = [];
-  const rightTokensOnly: PlacedToken[] = [];
-  const crossingTokens: PlacedToken[] = [];
-  let leftWordSum = 0;
-  let rightWordSum = 0;
-  let leftQOrProse = 0;
-  let rightQOrProse = 0;
-  const qPrefixRe = /^((?:Q(?:uestion)?\s*)?\d+[.)]|\([a-z0-9]{1,3}\))\s+[A-Za-z]/i;
+  const qPrefixRe = /^((?:Q(?:uestion)?\s*)?\d+[.)]|\([a-z0-9]{1,3}\)|[A-D][.)])\s+[A-Za-z0-9]/i;
 
-  for (const t of tokens) {
-    const endX = t.x + t.w;
-    const words = t.str.trim().split(/\s+/).filter(Boolean).length;
-    if (endX <= midX - gutterHalf) {
-      leftTokensOnly.push(t);
-      leftWordSum += words;
-      if (words >= 4 || qPrefixRe.test(t.str.trim())) leftQOrProse += 1;
-    } else if (t.x >= midX + gutterHalf) {
-      rightTokensOnly.push(t);
-      rightWordSum += words;
-      if (words >= 4 || qPrefixRe.test(t.str.trim())) rightQOrProse += 1;
-    } else if (t.w > gutterHalf * 2.5) {
-      crossingTokens.push(t);
+  const sortedAll = tokens.slice().sort((a, b) => {
+    if (Math.abs(a.y - b.y) > 4.2) return b.y - a.y;
+    return a.x - b.x;
+  });
+  const baseRows: PlacedToken[][] = [];
+  for (const tok of sortedAll) {
+    const cur = baseRows[baseRows.length - 1];
+    if (!cur || Math.abs(cur[0].y - tok.y) > 4.2) {
+      baseRows.push([tok]);
+    } else {
+      cur.push(tok);
     }
   }
-  const leftOnly = leftTokensOnly.length;
-  const rightOnly = rightTokensOnly.length;
-  const colYMax = Math.min(
-    leftOnly > 0 ? Math.max(...leftTokensOnly.map((t) => t.y + t.h)) : -Infinity,
-    rightOnly > 0 ? Math.max(...rightTokensOnly.map((t) => t.y + t.h)) : -Infinity
-  );
-  const colYMin = Math.max(
-    leftOnly > 0 ? Math.min(...leftTokensOnly.map((t) => t.y)) : Infinity,
-    rightOnly > 0 ? Math.min(...rightTokensOnly.map((t) => t.y)) : Infinity
-  );
-  const innerCrossingMid =
-    leftOnly > 0 && rightOnly > 0
-      ? crossingTokens.filter((t) => t.y <= colYMax + 6 && t.y + t.h >= colYMin - 6).length
-      : crossingTokens.length;
-  const avgLeftTokWords = leftWordSum / Math.max(1, leftOnly);
-  const avgRightTokWords = rightWordSum / Math.max(1, rightOnly);
-  const isDenseTwoCol =
-    leftOnly >= 8 &&
-    rightOnly >= 8 &&
-    innerCrossingMid <= Math.min(leftOnly, rightOnly) * 0.25 &&
-    (avgLeftTokWords >= 2.2 || avgRightTokWords >= 2.2 || leftOnly + rightOnly >= 24);
-  const isCompactProseTwoCol =
-    leftOnly >= 2 &&
-    rightOnly >= 2 &&
-    colYMax >= colYMin - 12 &&
-    innerCrossingMid <= Math.floor(Math.min(leftOnly, rightOnly) * 0.25) &&
-    ((avgLeftTokWords >= 3.2 && avgRightTokWords >= 3.2) ||
-      (leftQOrProse >= 2 && rightQOrProse >= 2));
-  const isMultiColumn = isDenseTwoCol || isCompactProseTwoCol;
+
+  type RowTag = {
+    y: number;
+    avgH: number;
+    side: 'full' | 'left' | 'right' | 'split';
+    fullTokens: PlacedToken[];
+    leftTokens: PlacedToken[];
+    rightTokens: PlacedToken[];
+  };
+
+  const taggedRows: RowTag[] = [];
+  for (const row of baseRows) {
+    row.sort((a, b) => a.x - b.x);
+    const avgH = row.reduce((s, t) => s + t.h, 0) / Math.max(1, row.length) || 10;
+    const y = row[0].y;
+    const cellGapThresh = Math.max(11, avgH * 1.15);
+
+    const hasCrossingToken = row.some(
+      (t) => t.x < midX - gutterHalf && t.x + t.w > midX + gutterHalf && t.w > gutterHalf * 2.2
+    );
+
+    // Count cell clusters across the full row to spot 3+ column tables crossing center
+    let cellCount = 1;
+    let prevEndX = row[0].x + row[0].w;
+    for (let i = 1; i < row.length; i += 1) {
+      if (row[i].x - prevEndX > cellGapThresh) cellCount += 1;
+      prevEndX = Math.max(prevEndX, row[i].x + row[i].w);
+    }
+
+    const leftPart: PlacedToken[] = [];
+    const rightPart: PlacedToken[] = [];
+    const centerBridgePart: PlacedToken[] = [];
+    for (const t of row) {
+      const endX = t.x + t.w;
+      if (t.x < midX - gutterHalf && endX > midX + gutterHalf) {
+        centerBridgePart.push(t);
+      } else if (endX <= midX + gutterHalf * 0.5) {
+        leftPart.push(t);
+      } else if (t.x >= midX - gutterHalf * 0.5) {
+        rightPart.push(t);
+      } else {
+        centerBridgePart.push(t);
+      }
+    }
+
+    const leftText = leftPart.map((t) => t.str.trim()).join(' ').trim();
+    const rightText = rightPart.map((t) => t.str.trim()).join(' ').trim();
+    const isMcqRowPair = /^[A-D][.)]\s/i.test(leftText) && /^[A-D][.)]\s/i.test(rightText);
+    const isQuestionPair = qPrefixRe.test(leftText) || qPrefixRe.test(rightText);
+    const isMultiColTableRow = cellCount >= 3 && !isMcqRowPair && !isQuestionPair;
+
+    if (hasCrossingToken || centerBridgePart.length > 0 || isMultiColTableRow) {
+      taggedRows.push({
+        y,
+        avgH,
+        side: 'full',
+        fullTokens: row,
+        leftTokens: [],
+        rightTokens: [],
+      });
+    } else if (leftPart.length > 0 && rightPart.length > 0) {
+      taggedRows.push({
+        y,
+        avgH,
+        side: 'split',
+        fullTokens: row,
+        leftTokens: leftPart,
+        rightTokens: rightPart,
+      });
+    } else if (leftPart.length > 0) {
+      taggedRows.push({
+        y,
+        avgH,
+        side: 'left',
+        fullTokens: row,
+        leftTokens: leftPart,
+        rightTokens: [],
+      });
+    } else {
+      taggedRows.push({
+        y,
+        avgH,
+        side: 'right',
+        fullTokens: row,
+        leftTokens: [],
+        rightTokens: rightPart,
+      });
+    }
+  }
 
   const rebuildStream = (stream: PlacedToken[], allowInlineTables: boolean): string => {
     if (stream.length === 0) return '';
@@ -1056,47 +1107,70 @@ export function extractPdfPageStructuredText(
     return outBlocks.join('\n');
   };
 
-  let rawText = '';
-  if (isMultiColumn) {
-    const headerOrFull: PlacedToken[] = [];
-    const leftCol: PlacedToken[] = [];
-    const rightCol: PlacedToken[] = [];
-    for (const t of tokens) {
-      const endX = t.x + t.w;
-      if (t.x < midX - gutterHalf && endX > midX + gutterHalf) {
-        headerOrFull.push(t);
-      } else if (endX <= midX + gutterHalf * 0.5) {
-        leftCol.push(t);
-      } else {
-        rightCol.push(t);
-      }
-    }
-    const colTopY = Math.max(
-      ...leftCol.map((t) => t.y + t.h),
-      ...rightCol.map((t) => t.y + t.h),
-      -Infinity
-    );
-    const colBottomY = Math.min(
-      ...leftCol.map((t) => t.y),
-      ...rightCol.map((t) => t.y),
-      Infinity
-    );
-    const topFull = headerOrFull.filter((t) => t.y >= colTopY - 8);
-    const bottomFull = headerOrFull.filter((t) => t.y + t.h <= colBottomY + 8);
-    const midFull = headerOrFull.filter((t) => !topFull.includes(t) && !bottomFull.includes(t));
-
-    rawText = [
-      rebuildStream(topFull, true),
-      rebuildStream(leftCol, false),
-      rebuildStream(midFull, true),
-      rebuildStream(rightCol, false),
-      rebuildStream(bottomFull, true),
-    ]
-      .filter((s) => s.trim().length > 0)
-      .join('\n\n');
-  } else {
-    rawText = rebuildStream(tokens, true);
+  // Group tagged baseline rows into consecutive `'full'` runs vs `'band'` runs
+  interface RowRun {
+    kind: 'full' | 'band';
+    rows: RowTag[];
   }
+  const runs: RowRun[] = [];
+  for (const r of taggedRows) {
+    const k = r.side === 'full' ? 'full' : 'band';
+    const prev = runs[runs.length - 1];
+    if (prev && prev.kind === k) {
+      prev.rows.push(r);
+    } else {
+      runs.push({ kind: k, rows: [r] });
+    }
+  }
+
+  let isMultiColumn = false;
+  const assembledSegments: string[] = [];
+
+  for (const run of runs) {
+    if (run.kind === 'full') {
+      const textSeg = rebuildStream(run.rows.flatMap((r) => r.fullTokens), true);
+      if (textSeg.trim()) assembledSegments.push(textSeg);
+      continue;
+    }
+
+    const leftRows = run.rows.filter((r) => r.leftTokens.length > 0);
+    const rightRows = run.rows.filter((r) => r.rightTokens.length > 0);
+    const leftTextRows = leftRows.map((r) => r.leftTokens.map((t) => t.str.trim()).join(' ').trim());
+    const rightTextRows = rightRows.map((r) => r.rightTokens.map((t) => t.str.trim()).join(' ').trim());
+    const avgLeftW =
+      leftTextRows.reduce((s, txt) => s + txt.split(/\s+/).filter(Boolean).length, 0) /
+      Math.max(1, leftRows.length);
+    const avgRightW =
+      rightTextRows.reduce((s, txt) => s + txt.split(/\s+/).filter(Boolean).length, 0) /
+      Math.max(1, rightRows.length);
+    const leftQCount = leftTextRows.filter((t) => qPrefixRe.test(t) || t.split(/\s+/).filter(Boolean).length >= 4).length;
+    const rightQCount = rightTextRows.filter((t) => qPrefixRe.test(t) || t.split(/\s+/).filter(Boolean).length >= 4).length;
+
+    const colOverlapY =
+      leftRows.length > 0 && rightRows.length > 0
+        ? Math.min(Math.max(...leftRows.map((r) => r.y)), Math.max(...rightRows.map((r) => r.y))) -
+          Math.max(Math.min(...leftRows.map((r) => r.y)), Math.min(...rightRows.map((r) => r.y)))
+        : -Infinity;
+
+    const bandIsTwoCol =
+      leftRows.length >= 2 &&
+      rightRows.length >= 2 &&
+      colOverlapY >= -16 &&
+      ((avgLeftW >= 3.0 && avgRightW >= 3.0) || (leftQCount >= 2 && rightQCount >= 2));
+
+    if (bandIsTwoCol) {
+      isMultiColumn = true;
+      const leftSeg = rebuildStream(leftRows.flatMap((r) => r.leftTokens), false);
+      const rightSeg = rebuildStream(rightRows.flatMap((r) => r.rightTokens), false);
+      if (leftSeg.trim()) assembledSegments.push(leftSeg);
+      if (rightSeg.trim()) assembledSegments.push(rightSeg);
+    } else {
+      const singleSeg = rebuildStream(run.rows.flatMap((r) => r.fullTokens), true);
+      if (singleSeg.trim()) assembledSegments.push(singleSeg);
+    }
+  }
+
+  const rawText = assembledSegments.join('\n\n');
 
   const cleanText = sanitizePlainText(rawText, MAX_PAGE_TEXT_CHARS);
   const nonWs = cleanText.replace(/\s+/g, '');
