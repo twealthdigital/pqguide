@@ -1722,20 +1722,22 @@ export async function recognizeWithTesseractPool(
         mimeType: input.mimeType,
         strategyOverride: altStrategy,
       });
-      passesRun += 1;
-      const pass3 = await runPooledRecognition({
-        source: toWorkerSource(altPrep),
-        psm: PSM.AUTO,
-        lang: activeTessLang,
-        signal: input.signal,
-        timeoutMs,
-      });
-      const pass3Score = scoreOcrCandidate(pass3.text, pass3.confidence);
-      if (pass3Score.score > bestScore.score + 4) {
-        best = pass3;
-        bestScore = pass3Score;
-        basePrep = altPrep;
-        bestPsm = `PSM.AUTO(${altStrategy})`;
+      if (!isOcrInputTooSmall(altPrep.width, altPrep.height)) {
+        passesRun += 1;
+        const pass3 = await runPooledRecognition({
+          source: toWorkerSource(altPrep),
+          psm: PSM.AUTO,
+          lang: activeTessLang,
+          signal: input.signal,
+          timeoutMs,
+        });
+        const pass3Score = scoreOcrCandidate(pass3.text, pass3.confidence);
+        if (pass3Score.score > bestScore.score + 4) {
+          best = pass3;
+          bestScore = pass3Score;
+          basePrep = altPrep;
+          bestPsm = `PSM.AUTO(${altStrategy})`;
+        }
       }
     } catch {
       // Keep earlier candidate if alternate pass errors
@@ -1760,6 +1762,7 @@ export async function recognizeWithTesseractPool(
           mimeType: input.mimeType,
           quarterTurns: turns,
         });
+        if (isOcrInputTooSmall(rotPrep.width, rotPrep.height)) continue;
         passesRun += 1;
         const rotRes = await runPooledRecognition({
           source: toWorkerSource(rotPrep),
