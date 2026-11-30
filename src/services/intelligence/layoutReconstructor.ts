@@ -133,13 +133,20 @@ function detectHeadingLevel(
   if (/^(?:UNIVERSITY|COLLEGE|POLYTECHNIC|INSTITUTE|EXAMINATION)\b/i.test(trimmed) && trimmed.length <= 85) {
     return 1;
   }
-  if (/^(?:SECTION|PART|CHAPTER|MODULE|UNIT)\s+[A-Z0-9IVX]+\b/i.test(trimmed)) {
+  if (
+    /^(?:SECTION|PART|CHAPTER|MODULE|UNIT)\s+[A-Z0-9IVX]+\b/i.test(trimmed) &&
+    (trimmed === trimmed.toUpperCase() || !/[.?!]$/.test(trimmed))
+  ) {
     return 2;
   }
   if (/^(?:FIRST|SECOND|THIRD)\s+SEMESTER\b/i.test(trimmed) || /^(?:FACULTY|DEPARTMENT)\s+OF\b/i.test(trimmed)) {
     return 2;
   }
-  if (/^(?:INSTRUCTIONS?|NOTE|TIME ALLOWED|DATE|DURATION)\s*:/i.test(trimmed) && trimmed.length <= 95) {
+  if (
+    /^(?:INSTRUCTIONS?|NOTE|TIME ALLOWED|DATE|DURATION)\s*:/i.test(trimmed) &&
+    trimmed.length <= 95 &&
+    !/[.?!]\s+[A-Za-z]/.test(trimmed)
+  ) {
     return 3;
   }
 

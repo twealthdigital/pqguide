@@ -1050,6 +1050,26 @@ export interface ExtractedPageContent {
   pageRotationDeg?: number;
   coordinateGranularity?: CoordinateGranularity;
   columnCount?: number;
+  wordBoxes?: Array<{
+    text: string;
+    confidence: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    lineY0?: number;
+    lineY1?: number;
+    bbox: { x: number; y: number; width: number; height: number };
+  }>;
+  lineBoxes?: Array<{
+    text: string;
+    confidence: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    bbox: { x: number; y: number; width: number; height: number };
+  }>;
   qualityMetrics?: PageImageQualityMetrics;
   preprocessingApplied?: string[];
   errors?: string[];

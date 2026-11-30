@@ -44,6 +44,27 @@ export interface DocumentQuadResult {
   targetHeight: number;
 }
 
+export interface OcrToPageSpaceTransform {
+  /** Dimensions of the OCR / visual-detector image (may be upscaled and deskewed). */
+  ocrWidth: number;
+  ocrHeight: number;
+  /** Dimensions of the canonical page-space image (rectified, deskewed, long edge <= 1800px). */
+  pageWidth: number;
+  pageHeight: number;
+  /** Rectified page dimensions after quad/crop and BEFORE OCR upscaling or page-space 1800px cap. */
+  rectifiedWidth?: number;
+  rectifiedHeight?: number;
+  /** Rotation applied inside OCR image relative to rectified frame (deg). */
+  ocrRotationDeg?: number;
+  /** Deskew rotation applied inside canonical page-space relative to rectified frame (deg). */
+  pageRotationDeg?: number;
+  /** Crop offset inside rectified frame if OCR operated on a cropped sub-region. */
+  cropOffsetX?: number;
+  cropOffsetY?: number;
+  /** Optional 8-DOF homography coeffs [h0..h7] for provenance. */
+  perspectiveHomography?: number[];
+}
+
 export interface PreprocessedImageResult {
   ocrDataUrl: string;
   previewDataUrl: string;
@@ -52,6 +73,16 @@ export interface PreprocessedImageResult {
   ocrGray?: Uint8Array;
   rawRgba?: Uint8ClampedArray;
   orientedRgba?: Uint8ClampedArray;
+  pageSpaceRgba?: Uint8ClampedArray;
+  pageSpaceWidth?: number;
+  pageSpaceHeight?: number;
+  pageSpaceMimeType?: 'image/webp' | 'image/jpeg' | 'image/png';
+  rectifiedWidth?: number;
+  rectifiedHeight?: number;
+  orientationAppliedDeg?: number;
+  deskewAngleDeg?: number;
+  totalRotationDeg?: number;
+  ocrToPageTransform?: OcrToPageSpaceTransform;
   rawGray?: Uint8Array;
   width: number;
   height: number;
@@ -85,7 +116,8 @@ interface SharpLikeInstance {
   raw(): SharpLikeInstance;
   png(options?: { compressionLevel?: number }): SharpLikeInstance;
   jpeg(options?: { quality?: number; mozjpeg?: boolean }): SharpLikeInstance;
-  metadata(): Promise<{ width?: number; height?: number }>;
+  webp(options?: { quality?: number; effort?: number }): SharpLikeInstance;
+  metadata(): Promise<{ width?: number; height?: number; orientation?: number }>;
   toBuffer(options: { resolveWithObject: true }): Promise<{
     data: Buffer;
     info: { width: number; height: number; channels: number };
@@ -537,29 +569,36 @@ export function detectDocumentQuad(
 
   if (width < 180 || height < 180) return fallback;
 
-  // Estimate inner sheet brightness vs outer ring brightness
-  let innerSum = 0;
-  let innerCount = 0;
-  for (let y = Math.floor(height * 0.3); y < Math.floor(height * 0.7); y += 3) {
+  // Estimate inner sheet brightness using 75th percentile (immune to sparse-text OR central figures)
+  const innerSamples: number[] = [];
+  for (let y = Math.floor(height * 0.2); y < Math.floor(height * 0.8); y += 4) {
     const off = y * width;
-    for (let x = Math.floor(width * 0.3); x < Math.floor(width * 0.7); x += 3) {
-      innerSum += gray[off + x];
-      innerCount += 1;
+    for (let x = Math.floor(width * 0.2); x < Math.floor(width * 0.8); x += 4) {
+      innerSamples.push(gray[off + x]);
     }
   }
-  const innerMean = innerCount > 0 ? innerSum / innerCount : 200;
-  if (innerMean < 130) return fallback;
+  innerSamples.sort((a, b) => a - b);
+  const innerBright =
+    innerSamples.length > 0
+      ? innerSamples[Math.min(innerSamples.length - 1, Math.floor(innerSamples.length * 0.75))]
+      : 210;
+  if (innerBright < 130) return fallback;
 
   // Outer perimeter ring check: only run 4-corner perspective warp when border contains dark background
   let borderDark = 0;
   let borderTotal = 0;
+  const borderSamples: number[] = [];
   const ringY = Math.max(3, Math.floor(height * 0.04));
   const ringX = Math.max(3, Math.floor(width * 0.04));
-  const borderThresh = Math.max(70, Math.min(135, innerMean - 50));
+  const borderThresh = Math.max(70, Math.min(148, innerBright - 48));
   for (let y = 0; y < height; y += Math.max(2, Math.floor(height / 90))) {
     for (let x = 0; x < width; x += Math.max(2, Math.floor(width / 90))) {
       if (y < ringY || y >= height - ringY || x < ringX || x >= width - ringX) {
-        if (gray[y * width + x] < borderThresh) borderDark += 1;
+        const px = gray[y * width + x];
+        if (px < borderThresh) {
+          borderDark += 1;
+          borderSamples.push(px);
+        }
         borderTotal += 1;
       }
     }
@@ -567,8 +606,11 @@ export function detectDocumentQuad(
   if (borderTotal === 0 || borderDark / borderTotal < 0.28) {
     return fallback;
   }
+  borderSamples.sort((a, b) => a - b);
+  const deskEst =
+    borderSamples.length > 0 ? borderSamples[Math.floor(borderSamples.length * 0.5)] : 64;
 
-  // Downsample to ~220px grid for fast flood-fill connected component + corner hull extraction
+  // Downsample to ~220px grid for fast flood-fill connected component + coarse hull extraction
   const scale = Math.min(1, 220 / Math.max(width, height));
   const sw = Math.max(48, Math.round(width * scale));
   const sh = Math.max(48, Math.round(height * scale));
@@ -582,19 +624,22 @@ export function detectDocumentQuad(
     }
   }
 
-  // Build binary paper sheet mask & flood-fill from image center so desk glare spots are ignored
-  const sheetThresh = Math.max(92, Math.min(150, innerMean - 48));
+  // Build binary paper sheet mask & flood-fill from bright sheet seed
+  const sheetThresh = Math.max(
+    90,
+    Math.min(165, Math.round((innerBright + deskEst) * 0.52))
+  );
   const mask = new Uint8Array(sw * sh);
   for (let i = 0; i < mask.length; i += 1) {
     if (small[i] >= sheetThresh) mask[i] = 1;
   }
 
-  // Find a seed near center
+  // Find a bright paper seed near center (supports sparse sheets with only 5 lines or center diagrams)
   let seedX = Math.floor(sw / 2);
   let seedY = Math.floor(sh / 2);
   if (mask[seedY * sw + seedX] === 0) {
     let found = false;
-    for (let r = 1; r <= 12 && !found; r += 1) {
+    for (let r = 1; r <= Math.max(18, Math.floor(sw * 0.25)) && !found; r += 1) {
       for (let dy = -r; dy <= r && !found; dy += 1) {
         for (let dx = -r; dx <= r && !found; dx += 1) {
           const nx = seedX + dx;
@@ -618,39 +663,39 @@ export function detectDocumentQuad(
   visited[startIdx] = 1;
   queue[tail++] = startIdx;
 
-  // Include small dark ink islands inside paper by 1-pixel morphological closing neighborhood check
+  // Include dark ink strokes/diagrams inside paper by 1..2 px morphological bridging
   while (head < tail) {
     const idx = queue[head++];
     const x = idx % sw;
     const y = Math.floor(idx / sw);
-    const neighbors = [
-      x > 0 ? idx - 1 : -1,
-      x + 1 < sw ? idx + 1 : -1,
-      y > 0 ? idx - sw : -1,
-      y + 1 < sh ? idx + sw : -1,
+    const dirs: Array<[number, number]> = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
     ];
-    for (const n of neighbors) {
-      if (n < 0 || visited[n]) continue;
+    for (const [dx, dy] of dirs) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || nx >= sw || ny < 0 || ny >= sh) continue;
+      const n = ny * sw + nx;
+      if (visited[n]) continue;
       if (mask[n] === 1) {
         visited[n] = 1;
         queue[tail++] = n;
       } else {
-        // Bridge thin dark ink lines inside the page (if opposite side is bright paper)
-        const nx = n % sw;
-        const ny = Math.floor(n / sw);
-        const nnx = nx + (nx - x);
-        const nny = ny + (ny - y);
-        if (
-          nnx >= 0 &&
-          nnx < sw &&
-          nny >= 0 &&
-          nny < sh &&
-          mask[nny * sw + nnx] === 1 &&
-          !visited[nny * sw + nnx]
-        ) {
-          visited[n] = 1;
-          visited[nny * sw + nnx] = 1;
-          queue[tail++] = nny * sw + nnx;
+        for (const step of [2, 3]) {
+          const nnx = x + dx * step;
+          const nny = y + dy * step;
+          if (nnx >= 0 && nnx < sw && nny >= 0 && nny < sh) {
+            const nn = nny * sw + nnx;
+            if (mask[nn] === 1 && !visited[nn]) {
+              visited[n] = 1;
+              visited[nn] = 1;
+              queue[tail++] = nn;
+              break;
+            }
+          }
         }
       }
     }
@@ -659,7 +704,7 @@ export function detectDocumentQuad(
   const areaFrac = tail / (sw * sh);
   if (areaFrac < 0.16 || areaFrac > 0.94) return fallback;
 
-  // Extract boundary pixels of the connected sheet component & find extreme quad corners
+  // Coarse extremal corners on the downsampled mask
   let minSum = Infinity;
   let maxSum = -Infinity;
   let minDiff = Infinity;
@@ -704,14 +749,183 @@ export function detectDocumentQuad(
   }
 
   const toOrig = (pt: QuadPoint): QuadPoint => ({
-    x: Math.max(0, Math.min(width - 1, Math.round((pt.x * (width - 1)) / Math.max(1, sw - 1)))),
-    y: Math.max(0, Math.min(height - 1, Math.round((pt.y * (height - 1)) / Math.max(1, sh - 1)))),
+    x: Math.max(0, Math.min(width - 1, (pt.x * (width - 1)) / Math.max(1, sw - 1))),
+    y: Math.max(0, Math.min(height - 1, (pt.y * (height - 1)) / Math.max(1, sh - 1))),
   });
 
-  const oTl = toOrig(tl);
-  const oTr = toOrig(tr);
-  const oBr = toOrig(br);
-  const oBl = toOrig(bl);
+  let oTl = toOrig(tl);
+  let oTr = toOrig(tr);
+  let oBr = toOrig(br);
+  let oBl = toOrig(bl);
+
+  // Full-resolution sub-pixel edge-line refinement: fit each quad edge along its bright->dark transition
+  // and intersect adjacent lines inset by 1.5px inside the paper so dark desk borders never bleed in.
+  const coarseCx = (oTl.x + oTr.x + oBr.x + oBl.x) * 0.25;
+  const coarseCy = (oTl.y + oTr.y + oBr.y + oBl.y) * 0.25;
+  const sampleGray = (fx: number, fy: number): number => {
+    const x = Math.max(0, Math.min(width - 1, Math.round(fx)));
+    const y = Math.max(0, Math.min(height - 1, Math.round(fy)));
+    return gray[y * width + x];
+  };
+
+  interface FittedLine {
+    // Represented as horizontal (y = m*x + q) or vertical (x = m*y + q)
+    kind: 'horizontal' | 'vertical';
+    m: number;
+    q: number;
+  }
+
+  const fitEdgeLine = (
+    p0: QuadPoint,
+    p1: QuadPoint,
+    kind: 'horizontal' | 'vertical'
+  ): FittedLine | null => {
+    const ex = p1.x - p0.x;
+    const ey = p1.y - p0.y;
+    const elen = Math.hypot(ex, ey);
+    if (elen < 40) return null;
+    let nx = -ey / elen;
+    let ny = ex / elen;
+    const mx = (p0.x + p1.x) * 0.5;
+    const my = (p0.y + p1.y) * 0.5;
+    // Ensure normal (nx, ny) points outward away from quad centroid
+    if (nx * (mx - coarseCx) + ny * (my - coarseCy) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const hits: QuadPoint[] = [];
+    const stations = 32;
+    const maxRay = 22;
+    for (let si = 0; si < stations; si += 1) {
+      const t = 0.1 + (0.8 * si) / (stations - 1);
+      const bx = p0.x + t * ex;
+      const by = p0.y + t * ey;
+      // Estimate local bright/dark extremes along ray
+      const innerVals: number[] = [];
+      const outerVals: number[] = [];
+      for (let d = -maxRay; d <= -10; d += 2) {
+        const px = bx + d * nx;
+        const py = by + d * ny;
+        if (px >= 0 && px < width && py >= 0 && py < height) innerVals.push(sampleGray(px, py));
+      }
+      for (let d = 10; d <= maxRay; d += 2) {
+        const px = bx + d * nx;
+        const py = by + d * ny;
+        if (px >= 0 && px < width && py >= 0 && py < height) outerVals.push(sampleGray(px, py));
+      }
+      if (innerVals.length < 3 || outerVals.length < 3) continue;
+      innerVals.sort((a, b) => a - b);
+      outerVals.sort((a, b) => a - b);
+      const localPaper = innerVals[Math.floor(innerVals.length * 0.7)];
+      const localDesk = outerVals[Math.floor(outerVals.length * 0.35)];
+      if (localPaper - localDesk < 32) continue;
+      const mid = (localPaper + localDesk) * 0.5;
+
+      let prevV = sampleGray(bx - maxRay * nx, by - maxRay * ny);
+      for (let d = -maxRay + 1; d <= maxRay; d += 1) {
+        const curV = sampleGray(bx + d * nx, by + d * ny);
+        if (prevV >= mid && curV < mid) {
+          // Verify it stays below mid on the outward side (skip interior ink specks)
+          const outCheck = sampleGray(bx + (d + 4) * nx, by + (d + 4) * ny);
+          if (outCheck < mid + 10) {
+            const frac = (prevV - mid) / Math.max(1e-3, prevV - curV);
+            // Step 1.5px inward inside paper edge so bilinear sampling stays cleanly off dark desk
+            const dPaper = d - 1 + frac - 1.5;
+            hits.push({ x: bx + dPaper * nx, y: by + dPaper * ny });
+            break;
+          }
+        }
+        prevV = curV;
+      }
+    }
+
+    if (hits.length < 8) return null;
+
+    const ols = (pts: QuadPoint[]): { m: number; q: number } | null => {
+      const n = pts.length;
+      let sx = 0;
+      let sy = 0;
+      let sxx = 0;
+      let sxy = 0;
+      for (const pt of pts) {
+        const ind = kind === 'horizontal' ? pt.x : pt.y;
+        const dep = kind === 'horizontal' ? pt.y : pt.x;
+        sx += ind;
+        sy += dep;
+        sxx += ind * ind;
+        sxy += ind * dep;
+      }
+      const denom = n * sxx - sx * sx;
+      if (Math.abs(denom) < 1e-6) return null;
+      const m = (n * sxy - sx * sy) / denom;
+      const q = (sy - m * sx) / n;
+      return { m, q };
+    };
+
+    const fit1 = ols(hits);
+    if (!fit1) return null;
+    // Trim outliers (> 2.5px residual) and re-fit
+    const inliers = hits.filter((pt) => {
+      const ind = kind === 'horizontal' ? pt.x : pt.y;
+      const dep = kind === 'horizontal' ? pt.y : pt.x;
+      return Math.abs(dep - (fit1.m * ind + fit1.q)) <= 2.5;
+    });
+    const fit2 = inliers.length >= 8 ? ols(inliers) : fit1;
+    if (!fit2) return null;
+    return { kind, m: fit2.m, q: fit2.q };
+  };
+
+  const intersectHV = (hLine: FittedLine, vLine: FittedLine): QuadPoint | null => {
+    // y = mh*x + qh, x = mv*y + qv => y = mh*(mv*y + qv) + qh => y*(1 - mh*mv) = mh*qv + qh
+    const denom = 1 - hLine.m * vLine.m;
+    if (Math.abs(denom) < 1e-4) return null;
+    const y = (hLine.m * vLine.q + hLine.q) / denom;
+    const x = vLine.m * y + vLine.q;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y };
+  };
+
+  const topLine = fitEdgeLine(oTl, oTr, 'horizontal');
+  const rightLine = fitEdgeLine(oTr, oBr, 'vertical');
+  const botLine = fitEdgeLine(oBr, oBl, 'horizontal');
+  const leftLine = fitEdgeLine(oBl, oTl, 'vertical');
+
+  let refined = false;
+  if (topLine && rightLine && botLine && leftLine) {
+    const rTl = intersectHV(topLine, leftLine);
+    const rTr = intersectHV(topLine, rightLine);
+    const rBr = intersectHV(botLine, rightLine);
+    const rBl = intersectHV(botLine, leftLine);
+    if (
+      rTl && rTr && rBr && rBl &&
+      [rTl, rTr, rBr, rBl].every(
+        (p) => p.x >= -4 && p.x <= width + 3 && p.y >= -4 && p.y <= height + 3
+      )
+    ) {
+      const clampPt = (p: QuadPoint): QuadPoint => ({
+        x: Math.max(0, Math.min(width - 1, Math.round(p.x * 100) / 100)),
+        y: Math.max(0, Math.min(height - 1, Math.round(p.y * 100) / 100)),
+      });
+      oTl = clampPt(rTl);
+      oTr = clampPt(rTr);
+      oBr = clampPt(rBr);
+      oBl = clampPt(rBl);
+      refined = true;
+    }
+  }
+
+  if (!refined) {
+    // Fallback when edge fitting didn't find all 4 edges cleanly: inset slightly inward rather than outward into desk
+    const insetIn = (pt: QuadPoint): QuadPoint => ({
+      x: Math.max(0, Math.min(width - 1, Math.round(pt.x + (pt.x < coarseCx ? 2 : -2)))),
+      y: Math.max(0, Math.min(height - 1, Math.round(pt.y + (pt.y < coarseCy ? 2 : -2)))),
+    });
+    oTl = insetIn(oTl);
+    oTr = insetIn(oTr);
+    oBr = insetIn(oBr);
+    oBl = insetIn(oBl);
+  }
 
   // Verify convex quad geometry & reasonable dimensions
   const dist = (a: QuadPoint, b: QuadPoint) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -754,26 +968,12 @@ export function detectDocumentQuad(
     else if (sign !== curSign) return fallback;
   }
 
-  // Slightly pad corners outward by 2px so edge text lines remain safely inside
-  const padOut = (pt: QuadPoint, cx: number, cy: number): QuadPoint => ({
-    x: Math.max(0, Math.min(width - 1, Math.round(pt.x + (pt.x < cx ? -2 : 2)))),
-    y: Math.max(0, Math.min(height - 1, Math.round(pt.y + (pt.y < cy ? -2 : 2)))),
-  });
-  const cx = (oTl.x + oTr.x + oBr.x + oBl.x) / 4;
-  const cy = (oTl.y + oTr.y + oBr.y + oBl.y) / 4;
-  const padded: [QuadPoint, QuadPoint, QuadPoint, QuadPoint] = [
-    padOut(oTl, cx, cy),
-    padOut(oTr, cx, cy),
-    padOut(oBr, cx, cy),
-    padOut(oBl, cx, cy),
-  ];
-
   const targetWidth = Math.max(64, Math.round(Math.max(topW, botW)));
   const targetHeight = Math.max(64, Math.round(Math.max(leftH, rightH)));
 
   return {
     detected: true,
-    corners: padded,
+    corners: [oTl, oTr, oBr, oBl],
     targetWidth,
     targetHeight,
   };
@@ -1432,8 +1632,17 @@ export function applyPercentileContrastStretch(
     }
     return 255;
   };
-  const lo = findP(lowPercentile);
-  const hi = Math.max(lo + 20, findP(highPercentile));
+  const p50 = findP(0.5);
+  let lo = findP(lowPercentile);
+  let hi = findP(highPercentile);
+  if (p50 >= 110 && p50 - lo < 28) {
+    lo = Math.min(lo, findP(0.001));
+    hi = Math.max(hi, p50);
+  }
+  if (hi - lo < 12) {
+    return gray.slice();
+  }
+  hi = Math.max(lo + 20, hi);
   const span = hi - lo;
   const out = new Uint8Array(gray.length);
   for (let i = 0; i < gray.length; i += 1) {
@@ -1625,6 +1834,369 @@ async function encodeGrayBrowser(
   };
 }
 
+function exifOrientationToDeg(orientation?: number): number {
+  switch (orientation) {
+    case 3:
+    case 4:
+      return 180;
+    case 5:
+    case 6:
+      return 90;
+    case 7:
+    case 8:
+      return 270;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Inspects encoded PNG/JPEG/WebP image dimensions synchronously from header bytes
+ * without full pixel decode so tiny (< 8px) crops can be skipped before calling OCR.
+ */
+export function inspectEncodedImageDimensions(
+  source: Uint8Array | Buffer | string
+): { width: number; height: number } | null {
+  let bytes: Uint8Array;
+  if (typeof source === 'string') {
+    if (!source.startsWith('data:image/')) return null;
+    try {
+      bytes = dataUrlToUint8Array(source).bytes;
+    } catch {
+      return null;
+    }
+  } else {
+    bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+  }
+  if (bytes.length < 12) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR chunk (width @ 16, height @ 20)
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const width =
+      ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+    const height =
+      ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // WebP: RIFF .... WEBP
+  if (
+    bytes.length >= 30 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === 'VP8X') {
+      const width = (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16)) + 1;
+      const height = (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16)) + 1;
+      return { width, height };
+    }
+    if (chunk === 'VP8 ') {
+      const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+      const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (chunk === 'VP8L') {
+      const b0 = bytes[21];
+      const b1 = bytes[22];
+      const b2 = bytes[23];
+      const b3 = bytes[24];
+      const width = (((b1 & 0x3f) << 8) | b0) + 1;
+      const height = (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6)) + 1;
+      return { width, height };
+    }
+  }
+
+  // JPEG: FF D8 ... SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      const marker = bytes[i + 1];
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x00) {
+        i += 2;
+        continue;
+      }
+      const segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+      if (segLen < 2) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb);
+      if (isSof && i + 9 < bytes.length) {
+        const height = (bytes[i + 5] << 8) | bytes[i + 6];
+        const width = (bytes[i + 7] << 8) | bytes[i + 8];
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      i += 2 + segLen;
+    }
+  }
+
+  return null;
+}
+
+/** Returns true when an OCR crop/input is too small (< 8px on either axis) to send to Tesseract. */
+export function isOcrInputTooSmall(width: number, height: number): boolean {
+  return !Number.isFinite(width) || !Number.isFinite(height) || width < 8 || height < 8;
+}
+
+/**
+ * Shared coordinate mapper converting a bounding box from OCR/detector space into canonical
+ * page space (rectified, deskewed, <= 1800px long edge).
+ *
+ * Undoes OCR upscaling and any relative rotation around the OCR center, applies crop offset
+ * and page-space deskew rotation around the rectified center, then scales to pageWidth x pageHeight.
+ */
+export function mapOcrBoxToPageSpace(
+  box: { x: number; y: number; width: number; height: number },
+  tx: OcrToPageSpaceTransform
+): { x: number; y: number; width: number; height: number };
+export function mapOcrBoxToPageSpace(
+  box: { x0: number; y0: number; x1: number; y1: number },
+  tx: OcrToPageSpaceTransform
+): { x: number; y: number; width: number; height: number };
+export function mapOcrBoxToPageSpace(
+  box:
+    | { x: number; y: number; width: number; height: number }
+    | { x0: number; y0: number; x1: number; y1: number },
+  tx: OcrToPageSpaceTransform
+): { x: number; y: number; width: number; height: number } {
+  const x = 'x' in box ? box.x : box.x0;
+  const y = 'y' in box ? box.y : box.y0;
+  const w = 'width' in box ? box.width : Math.max(0, box.x1 - box.x0);
+  const h = 'height' in box ? box.height : Math.max(0, box.y1 - box.y0);
+
+  const ocrW = Math.max(1, tx.ocrWidth);
+  const ocrH = Math.max(1, tx.ocrHeight);
+  const rectW = Math.max(1, tx.rectifiedWidth ?? ocrW);
+  const rectH = Math.max(1, tx.rectifiedHeight ?? ocrH);
+  const pageW = Math.max(1, tx.pageWidth);
+  const pageH = Math.max(1, tx.pageHeight);
+
+  const upscaleX = ocrW / rectW;
+  const upscaleY = ocrH / rectH;
+  const pageScaleX = pageW / rectW;
+  const pageScaleY = pageH / rectH;
+
+  const ocrRotDeg = tx.ocrRotationDeg ?? 0;
+  const pageRotDeg = tx.pageRotationDeg ?? 0;
+  const cropOffX = tx.cropOffsetX ?? 0;
+  const cropOffY = tx.cropOffsetY ?? 0;
+
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+
+  // Fast exact axis-aligned transform when OCR frame and page-space frame share orientation
+  if (Math.abs(ocrRotDeg - pageRotDeg) < 1e-4) {
+    const sx = (pageW / ocrW);
+    const sy = (pageH / ocrH);
+    return {
+      x: round1(x * sx + cropOffX * pageScaleX),
+      y: round1(y * sy + cropOffY * pageScaleY),
+      width: Math.max(0, round1(w * sx)),
+      height: Math.max(0, round1(h * sy)),
+    };
+  }
+
+  const rotatePt = (px: number, py: number, cx: number, cy: number, deg: number): [number, number] => {
+    if (Math.abs(deg) < 1e-6) return [px, py];
+    const rad = (deg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const dx = px - cx;
+    const dy = py - cy;
+    return [c * dx - s * dy + cx, s * dx + c * dy + cy];
+  };
+
+  const ocrCx = (ocrW - 1) / 2;
+  const ocrCy = (ocrH - 1) / 2;
+  const rectCx = (rectW - 1) / 2;
+  const rectCy = (rectH - 1) / 2;
+
+  const corners: Array<[number, number]> = [
+    [x, y],
+    [x + w, y],
+    [x + w, y + h],
+    [x, y + h],
+  ];
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const [cx0, cy0] of corners) {
+    const [ux, uy] = rotatePt(cx0, cy0, ocrCx, ocrCy, -ocrRotDeg);
+    const rx = ux / upscaleX + cropOffX;
+    const ry = uy / upscaleY + cropOffY;
+    const [dx, dy] = rotatePt(rx, ry, rectCx, rectCy, pageRotDeg);
+    const fx = dx * pageScaleX;
+    const fy = dy * pageScaleY;
+    if (fx < minX) minX = fx;
+    if (fy < minY) minY = fy;
+    if (fx > maxX) maxX = fx;
+    if (fy > maxY) maxY = fy;
+  }
+
+  return {
+    x: round1(minX),
+    y: round1(minY),
+    width: Math.max(0, round1(maxX - minX)),
+    height: Math.max(0, round1(maxY - minY)),
+  };
+}
+
+/**
+ * Compresses a colour RGBA buffer (canonical page space) into WebP (long edge <= 1800 px,
+ * quality ~0.82), falling back to JPEG or PNG when WebP encoding is unavailable.
+ */
+export async function encodeRgbaCompressedDataUrl(params: {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  maxLongEdge?: number;
+  quality?: number;
+}): Promise<{
+  dataUrl: string;
+  bytes: Uint8Array;
+  mimeType: 'image/webp' | 'image/jpeg' | 'image/png';
+  width: number;
+  height: number;
+}> {
+  const maxEdge = params.maxLongEdge ?? 1800;
+  const quality = params.quality ?? 0.82;
+  const qInt = Math.max(10, Math.min(100, Math.round(quality * 100)));
+  const longEdge = Math.max(params.width, params.height);
+  const scale = longEdge > maxEdge ? maxEdge / longEdge : 1;
+  const targetW = Math.max(1, Math.round(params.width * scale));
+  const targetH = Math.max(1, Math.round(params.height * scale));
+
+  const sharpFn = await getNodeSharp();
+  if (sharpFn) {
+    const pipeline = sharpFn(Buffer.from(params.rgba), {
+      raw: { width: params.width, height: params.height, channels: 4 },
+    });
+    const resized =
+      targetW !== params.width || targetH !== params.height
+        ? pipeline.resize({ width: targetW, height: targetH, kernel: 'lanczos3' })
+        : pipeline;
+    try {
+      const webpBuf = await resized.webp({ quality: qInt }).toBuffer();
+      const bytes = new Uint8Array(webpBuf);
+      return {
+        dataUrl: uint8ToBase64DataUrl(bytes, 'image/webp'),
+        bytes,
+        mimeType: 'image/webp',
+        width: targetW,
+        height: targetH,
+      };
+    } catch {
+      try {
+        const pipe2 = sharpFn(Buffer.from(params.rgba), {
+          raw: { width: params.width, height: params.height, channels: 4 },
+        });
+        const res2 =
+          targetW !== params.width || targetH !== params.height
+            ? pipe2.resize({ width: targetW, height: targetH, kernel: 'lanczos3' })
+            : pipe2;
+        const jpgBuf = await res2.jpeg({ quality: qInt, mozjpeg: true }).toBuffer();
+        const bytes = new Uint8Array(jpgBuf);
+        return {
+          dataUrl: uint8ToBase64DataUrl(bytes, 'image/jpeg'),
+          bytes,
+          mimeType: 'image/jpeg',
+          width: targetW,
+          height: targetH,
+        };
+      } catch {
+        const pipe3 = sharpFn(Buffer.from(params.rgba), {
+          raw: { width: params.width, height: params.height, channels: 4 },
+        });
+        const res3 =
+          targetW !== params.width || targetH !== params.height
+            ? pipe3.resize({ width: targetW, height: targetH, kernel: 'lanczos3' })
+            : pipe3;
+        const pngBuf = await res3.png({ compressionLevel: 6 }).toBuffer();
+        const bytes = new Uint8Array(pngBuf);
+        return {
+          dataUrl: uint8ToBase64DataUrl(bytes, 'image/png'),
+          bytes,
+          mimeType: 'image/png',
+          width: targetW,
+          height: targetH,
+        };
+      }
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = params.width;
+    srcCanvas.height = params.height;
+    const srcCtx = srcCanvas.getContext('2d');
+    if (!srcCtx) throw new Error('Canvas 2D context unavailable.');
+    const imgData = srcCtx.createImageData(params.width, params.height);
+    imgData.data.set(params.rgba);
+    srcCtx.putImageData(imgData, 0, 0);
+
+    let outCanvas = srcCanvas;
+    if (targetW !== params.width || targetH !== params.height) {
+      outCanvas = document.createElement('canvas');
+      outCanvas.width = targetW;
+      outCanvas.height = targetH;
+      const outCtx = outCanvas.getContext('2d');
+      if (outCtx) {
+        outCtx.drawImage(srcCanvas, 0, 0, targetW, targetH);
+      }
+    }
+
+    const webpUrl = outCanvas.toDataURL('image/webp', quality);
+    if (webpUrl.startsWith('data:image/webp')) {
+      return {
+        dataUrl: webpUrl,
+        bytes: dataUrlToUint8Array(webpUrl).bytes,
+        mimeType: 'image/webp',
+        width: targetW,
+        height: targetH,
+      };
+    }
+    const jpegUrl = outCanvas.toDataURL('image/jpeg', quality);
+    if (jpegUrl.startsWith('data:image/jpeg')) {
+      return {
+        dataUrl: jpegUrl,
+        bytes: dataUrlToUint8Array(jpegUrl).bytes,
+        mimeType: 'image/jpeg',
+        width: targetW,
+        height: targetH,
+      };
+    }
+    const pngUrl = outCanvas.toDataURL('image/png');
+    return {
+      dataUrl: pngUrl,
+      bytes: dataUrlToUint8Array(pngUrl).bytes,
+      mimeType: 'image/png',
+      width: targetW,
+      height: targetH,
+    };
+  }
+
+  throw new Error('Neither sharp (Node) nor Canvas (browser) is available to encode page-space image.');
+}
+
 /** Decodes PNG/JPEG/WEBP bytes to RGBA + upright grayscale in Node (Sharp) or Browser (Canvas). */
 export async function decodeBytesToRgbaAndGray(
   bytes: Uint8Array,
@@ -1634,10 +2206,18 @@ export async function decodeBytesToRgbaAndGray(
   gray: Uint8Array;
   width: number;
   height: number;
+  exifOrientationDeg: number;
   qrMatches: string[];
 }> {
   const sharpFn = await getNodeSharp();
   if (sharpFn) {
+    let exifOrientationDeg = 0;
+    try {
+      const meta = await sharpFn(bytes).metadata();
+      exifOrientationDeg = exifOrientationToDeg(meta.orientation);
+    } catch {
+      exifOrientationDeg = 0;
+    }
     const { data, info } = await sharpFn(bytes)
       .rotate()
       .ensureAlpha()
@@ -1658,6 +2238,7 @@ export async function decodeBytesToRgbaAndGray(
       gray: rgbaToGrayscale(clamped, width, height),
       width,
       height,
+      exifOrientationDeg,
       qrMatches,
     };
   }
@@ -1696,6 +2277,7 @@ export async function decodeBytesToRgbaAndGray(
         gray: rgbaToGrayscale(imgData.data, width, height),
         width,
         height,
+        exifOrientationDeg: 0,
         qrMatches,
       };
     } finally {
@@ -1746,9 +2328,24 @@ export async function encodeGrayToPngDataUrl(
 }
 
 /**
- * Full adaptive preprocessing pipeline working seamlessly in Browser and Node.js.
- * Selects crop, orientation/deskew, resolution normalization, sharpening, and soft
- * illumination correction dynamically from measured image quality.
+ * Image preprocessing chain & coordinate-stage contract:
+ *
+ *   raw image -> EXIF orientation -> quad/crop -> deskew -> upscale -> OCR
+ *
+ * Stage fields in `PreprocessedImageResult`:
+ *   - `originalWidth`, `originalHeight` (plus `rawRgba`, `rawGray`): raw decoded image dimensions
+ *     after EXIF orientation.
+ *   - `pageSpaceWidth`, `pageSpaceHeight`, `pageSpaceRgba`, `originalPreviewDataUrl`: canonical
+ *     "page space" colour image after EXIF/quarter-turn orientation, 4-pt perspective warp or
+ *     crop, and deskew (`-skewDeg`), BEFORE upscaling/illumination/sharpening/thresholding,
+ *     compressed as WebP (JPEG/PNG fallback) with long edge capped at 1800 px and quality ~0.82.
+ *   - `orientedRgba`: colour RGBA buffer aligned to `width` x `height` (OCR pixel grid) for color
+ *     crop extraction by visual detectors before coordinates are mapped into page space.
+ *   - `width`, `height`, `ocrGray`, `ocrDataUrl`, `ocrBytes`: OCR pixel space (upscaled + deskewed
+ *     + shadow-normalized / sharpened / Sauvola grayscale sent to Tesseract).
+ *   - `previewDataUrl`: compact grayscale OCR-stage thumbnail (distinct from `originalPreviewDataUrl`).
+ *   - `ocrToPageTransform`: exact geometry converting boxes from OCR space (`width` x `height`)
+ *     to canonical page space (`pageSpaceWidth` x `pageSpaceHeight`) via `mapOcrBoxToPageSpace`.
  */
 export async function preprocessImageForOcr(input: {
   bytes?: Uint8Array;
@@ -1786,6 +2383,8 @@ export async function preprocessImageForOcr(input: {
 
   const originalWidth = width;
   const originalHeight = height;
+  const quarterTurnDeg = (input.quarterTurns ?? 0) * 90;
+  const orientationAppliedDeg = (decoded.exifOrientationDeg + quarterTurnDeg) % 360;
   const appliedSteps: string[] = [];
 
   if (input.quarterTurns && input.quarterTurns > 0) {
@@ -1852,6 +2451,9 @@ export async function preprocessImageForOcr(input: {
     }
   }
 
+  const rectifiedWidth = width;
+  const rectifiedHeight = height;
+
   const qualityMetrics = analyzeGrayscaleQuality(gray, width, height);
   // Preserve border/tear/stain/polarity inspection from pre-crop sheet analysis
   qualityMetrics.darkBorderFraction = preQuality.darkBorderFraction;
@@ -1864,8 +2466,10 @@ export async function preprocessImageForOcr(input: {
     qualityMetrics.isIncompleteCapture = true;
   }
 
-  // 2. Estimate skew on native grid BEFORE resizing (supports up to ±22 degrees)
+  // 2. Estimate skew on rectified native grid BEFORE upscaling (supports up to ±22 degrees)
   const skewDeg = estimateSkewAngle(gray, width, height);
+  const deskewAppliedDeg = Math.abs(skewDeg) >= 0.5 ? -skewDeg : 0;
+  const deskewFill = Math.min(250, Math.max(200, qualityMetrics.medianIntensity));
   qualityMetrics.skewAngleDeg = skewDeg;
   if (Math.abs(skewDeg) >= 4.5) {
     qualityMetrics.excessiveRotationDeg = skewDeg;
@@ -1875,7 +2479,61 @@ export async function preprocessImageForOcr(input: {
   }
   qualityMetrics.actionableWarnings = Array.from(new Set(qualityMetrics.actionableWarnings));
 
-  // 3. Adaptive resolution scaling BEFORE sub-pixel rotation so tiny strokes are never blurred first
+  // Build canonical page space BEFORE upscaling, sharpening, shadow removal, or thresholding.
+  // Page space keeps colour, applies deskew (-skewDeg), and caps long edge at 1800 px (WebP q=0.82).
+  let pageSpaceRgbaFull: Uint8ClampedArray | undefined = orientedRgba
+    ? deskewAppliedDeg !== 0
+      ? rotateRgbaArbitrary(orientedRgba, rectifiedWidth, rectifiedHeight, deskewAppliedDeg, deskewFill)
+      : orientedRgba.slice()
+    : undefined;
+
+  let pageSpaceRgba = pageSpaceRgbaFull;
+  let pageSpaceWidth = rectifiedWidth;
+  let pageSpaceHeight = rectifiedHeight;
+  let pageSpaceDataUrl: string | undefined;
+  let pageSpaceMimeType: 'image/webp' | 'image/jpeg' | 'image/png' | undefined;
+
+  const sharpFn = await getNodeSharp();
+
+  if (pageSpaceRgbaFull) {
+    const encodedPageSpace = await encodeRgbaCompressedDataUrl({
+      rgba: pageSpaceRgbaFull,
+      width: rectifiedWidth,
+      height: rectifiedHeight,
+      maxLongEdge: 1800,
+      quality: 0.82,
+    });
+    pageSpaceDataUrl = encodedPageSpace.dataUrl;
+    pageSpaceMimeType = encodedPageSpace.mimeType;
+    pageSpaceWidth = encodedPageSpace.width;
+    pageSpaceHeight = encodedPageSpace.height;
+
+    if (pageSpaceWidth !== rectifiedWidth || pageSpaceHeight !== rectifiedHeight) {
+      if (sharpFn) {
+        const scaledPage = await sharpFn(Buffer.from(pageSpaceRgbaFull), {
+          raw: { width: rectifiedWidth, height: rectifiedHeight, channels: 4 },
+        })
+          .resize({ width: pageSpaceWidth, height: pageSpaceHeight, kernel: 'lanczos3' })
+          .raw()
+          .toBuffer();
+        pageSpaceRgba = new Uint8ClampedArray(
+          scaledPage.buffer,
+          scaledPage.byteOffset,
+          scaledPage.byteLength
+        );
+      } else {
+        pageSpaceRgba = resizeRgbaBilinear(
+          pageSpaceRgbaFull,
+          rectifiedWidth,
+          rectifiedHeight,
+          pageSpaceWidth,
+          pageSpaceHeight
+        );
+      }
+    }
+  }
+
+  // 3. Adaptive resolution scaling for OCR BEFORE sub-pixel rotation so thin strokes are never blurred first
   const maxAllowedWidth = 2600;
   const maxAllowedHeight = 3500;
   let targetWidth = width;
@@ -1901,7 +2559,6 @@ export async function preprocessImageForOcr(input: {
     appliedSteps.push('cap_large_resolution');
   }
 
-  const sharpFn = await getNodeSharp();
   if (targetWidth !== width || targetHeight !== height) {
     if (orientedRgba) {
       if (sharpFn) {
@@ -1942,24 +2599,12 @@ export async function preprocessImageForOcr(input: {
     }
   }
 
-  // 4. Deskew tilted lines on the upscaled canvas to keep thin strokes crisp
-  if (Math.abs(skewDeg) >= 0.5) {
+  // 4. Deskew tilted lines on the upscaled OCR canvas to keep thin strokes crisp
+  if (deskewAppliedDeg !== 0) {
     if (orientedRgba) {
-      orientedRgba = rotateRgbaArbitrary(
-        orientedRgba,
-        width,
-        height,
-        -skewDeg,
-        Math.min(250, Math.max(200, qualityMetrics.medianIntensity))
-      );
+      orientedRgba = rotateRgbaArbitrary(orientedRgba, width, height, deskewAppliedDeg, deskewFill);
     }
-    const deskewed = rotateGrayscaleArbitrary(
-      gray,
-      width,
-      height,
-      -skewDeg,
-      Math.min(250, Math.max(200, qualityMetrics.medianIntensity))
-    );
+    const deskewed = rotateGrayscaleArbitrary(gray, width, height, deskewAppliedDeg, deskewFill);
     gray = deskewed.gray;
     appliedSteps.push(`deskew_${skewDeg > 0 ? '-' : '+'}${Math.abs(skewDeg).toFixed(1)}deg`);
   }
@@ -1997,11 +2642,10 @@ export async function preprocessImageForOcr(input: {
     previewGray = ocrGray;
   }
 
-  // 7. Encode PNG lossless for OCR & compact preview JPEG (<= 1280px wide) + un-binarized oriented original scan preview
+  // 7. Encode PNG lossless for OCR & compact OCR-stage grayscale preview JPEG (<= 1280px wide)
   let ocrDataUrl: string;
   let ocrBytes: Uint8Array;
   let previewDataUrl: string;
-  let originalPreviewDataUrl: string | undefined;
 
   const previewTargetW = Math.min(1280, width);
   const previewTargetH = Math.max(1, Math.round((height * previewTargetW) / Math.max(1, width)));
@@ -2023,16 +2667,6 @@ export async function preprocessImageForOcr(input: {
       .jpeg({ quality: 86, mozjpeg: true })
       .toBuffer();
     previewDataUrl = uint8ToBase64DataUrl(new Uint8Array(prevBuf), 'image/jpeg');
-
-    if (orientedRgba) {
-      const origBuf = await sharpFn(Buffer.from(orientedRgba), {
-        raw: { width, height, channels: 4 },
-      })
-        .resize({ width: previewTargetW, height: previewTargetH })
-        .jpeg({ quality: 88, mozjpeg: true })
-        .toBuffer();
-      originalPreviewDataUrl = uint8ToBase64DataUrl(new Uint8Array(origBuf), 'image/jpeg');
-    }
   } else {
     const ocrEnc = await encodeGrayBrowser(ocrGray, width, height, 'image/png');
     ocrDataUrl = ocrEnc.dataUrl;
@@ -2049,37 +2683,40 @@ export async function preprocessImageForOcr(input: {
       0.86
     );
     previewDataUrl = prevEnc.dataUrl;
-
-    if (orientedRgba && typeof document !== 'undefined') {
-      const c = document.createElement('canvas');
-      c.width = width;
-      c.height = height;
-      const cctx = c.getContext('2d');
-      if (cctx) {
-        const imgData = cctx.createImageData(width, height);
-        imgData.data.set(orientedRgba);
-        cctx.putImageData(imgData, 0, 0);
-        if (previewTargetW < width) {
-          const sc = document.createElement('canvas');
-          sc.width = previewTargetW;
-          sc.height = previewTargetH;
-          sc.getContext('2d')?.drawImage(c, 0, 0, previewTargetW, previewTargetH);
-          originalPreviewDataUrl = sc.toDataURL('image/jpeg', 0.88);
-        } else {
-          originalPreviewDataUrl = c.toDataURL('image/jpeg', 0.88);
-        }
-      }
-    }
   }
+
+  const totalRotationDeg = Math.round((orientationAppliedDeg + deskewAppliedDeg) * 100) / 100;
+  const ocrToPageTransform: OcrToPageSpaceTransform = {
+    ocrWidth: width,
+    ocrHeight: height,
+    pageWidth: pageSpaceWidth,
+    pageHeight: pageSpaceHeight,
+    rectifiedWidth,
+    rectifiedHeight,
+    ocrRotationDeg: deskewAppliedDeg,
+    pageRotationDeg: deskewAppliedDeg,
+    cropOffsetX: 0,
+    cropOffsetY: 0,
+  };
 
   return {
     ocrDataUrl,
     previewDataUrl,
-    originalPreviewDataUrl: originalPreviewDataUrl || previewDataUrl,
+    originalPreviewDataUrl: pageSpaceDataUrl,
     ocrBytes,
     ocrGray,
     rawRgba,
     orientedRgba,
+    pageSpaceRgba,
+    pageSpaceWidth,
+    pageSpaceHeight,
+    pageSpaceMimeType,
+    rectifiedWidth,
+    rectifiedHeight,
+    orientationAppliedDeg,
+    deskewAngleDeg: deskewAppliedDeg,
+    totalRotationDeg,
+    ocrToPageTransform,
     rawGray: rawGrayCopy,
     width,
     height,

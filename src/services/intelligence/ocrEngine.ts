@@ -21,8 +21,12 @@ import type {
   UncertainSpan,
 } from '../../core/types';
 import {
+  inspectEncodedImageDimensions,
+  isOcrInputTooSmall,
+  mapOcrBoxToPageSpace,
   preprocessImageForOcr,
   uint8ToBase64DataUrl,
+  type OcrToPageSpaceTransform,
   type PreprocessedImageResult,
   type PreprocessingStrategy,
 } from './imagePreprocessor';
@@ -117,6 +121,10 @@ export interface OcrExecutionResult {
   warnings: string[];
   preprocessed?: PreprocessedImageResult;
   orientationCorrectedDeg: 0 | 90 | 180 | 270;
+  pageWidth?: number;
+  pageHeight?: number;
+  pageRotationDeg?: number;
+  ocrToPageTransform?: OcrToPageSpaceTransform;
   psmUsed: string;
   passesRun: number;
   ocrEngineUsed:
@@ -136,6 +144,17 @@ export interface OcrExecutionResult {
   suryaEquations?: ExtractedFormula[];
   suryaTables?: ExtractedTable[];
   engineRoutingReason?: string;
+}
+
+let tesseractRecognizeCallCount = 0;
+
+/** Returns total `worker.recognize` invocations since process start or last reset (used by tests). */
+export function getTesseractRecognizeCallCount(): number {
+  return tesseractRecognizeCallCount;
+}
+
+export function resetTesseractRecognizeCallCount(): void {
+  tesseractRecognizeCallCount = 0;
 }
 
 type TesseractWorker = Awaited<ReturnType<typeof createWorker>>;
@@ -1140,6 +1159,10 @@ async function runPooledRecognition(params: {
   lineBoxes: OcrLineBox[];
 }> {
   throwIfAborted(params.signal);
+  const srcDims = inspectEncodedImageDimensions(params.source);
+  if (srcDims && isOcrInputTooSmall(srcDims.width, srcDims.height)) {
+    return { text: '', confidence: 0, uncertainSpans: [], wordBoxes: [], lineBoxes: [] };
+  }
   const slot = await acquireWorkerSlot(params.signal);
   try {
     throwIfAborted(params.signal);
@@ -1175,6 +1198,7 @@ async function runPooledRecognition(params: {
           })
         : null;
 
+      tesseractRecognizeCallCount += 1;
       const racers: Array<Promise<Awaited<ReturnType<TesseractWorker['recognize']>>>> = [
         worker.recognize(params.source, undefined, { text: true, blocks: true }),
         timeoutPromise,
@@ -1319,6 +1343,38 @@ export async function recognizeWithTesseractPool(
         : input.imageDataUrl!;
   }
 
+  // Guard: skip tiny crops (< 8 px in either width or height) before calling Tesseract or any OCR engine
+  const rawW = basePrep ? (basePrep.rectifiedWidth ?? basePrep.originalWidth) : undefined;
+  const rawH = basePrep ? (basePrep.rectifiedHeight ?? basePrep.originalHeight) : undefined;
+  const sourceDims = inspectEncodedImageDimensions(primarySource);
+  if (
+    (rawW !== undefined && rawH !== undefined && isOcrInputTooSmall(rawW, rawH)) ||
+    (basePrep && isOcrInputTooSmall(basePrep.width, basePrep.height)) ||
+    (sourceDims && isOcrInputTooSmall(sourceDims.width, sourceDims.height))
+  ) {
+    warnings.push('Skipped OCR for tiny image/crop smaller than 8x8 px.');
+    return {
+      text: '',
+      confidence: 0,
+      warnings,
+      preprocessed: basePrep,
+      orientationCorrectedDeg: 0,
+      pageWidth: basePrep?.pageSpaceWidth ?? rawW ?? sourceDims?.width,
+      pageHeight: basePrep?.pageSpaceHeight ?? rawH ?? sourceDims?.height,
+      pageRotationDeg: basePrep?.totalRotationDeg ?? 0,
+      ocrToPageTransform: basePrep?.ocrToPageTransform,
+      psmUsed: 'SKIPPED_TINY_CROP',
+      passesRun: 0,
+      ocrEngineUsed: 'tesseract',
+      visionFallbackUsed: false,
+      uncertainSpans: [],
+      wordBoxes: [],
+      lineBoxes: [],
+      coordinateGranularity: 'none',
+      perspectiveCorrected: basePrep?.perspectiveCorrected,
+    };
+  }
+
   if (basePrep?.isLikelyBlank) {
     warnings.push('Page appears blank or lacks readable foreground text.');
     return {
@@ -1327,11 +1383,17 @@ export async function recognizeWithTesseractPool(
       warnings,
       preprocessed: basePrep,
       orientationCorrectedDeg: 0,
+      pageWidth: basePrep.pageSpaceWidth ?? basePrep.width,
+      pageHeight: basePrep.pageSpaceHeight ?? basePrep.height,
+      pageRotationDeg: basePrep.totalRotationDeg ?? 0,
+      ocrToPageTransform: basePrep.ocrToPageTransform,
       psmUsed: 'PSM.AUTO',
       passesRun: 0,
       ocrEngineUsed: 'tesseract',
       visionFallbackUsed: false,
       uncertainSpans: [],
+      wordBoxes: [],
+      lineBoxes: [],
       coordinateGranularity: 'none',
       perspectiveCorrected: basePrep.perspectiveCorrected,
     };
@@ -1354,6 +1416,85 @@ export async function recognizeWithTesseractPool(
   let suryaBlocks: ReconstructedBlock[] | undefined;
   let suryaEquations: ExtractedFormula[] | undefined;
   let suryaTables: ExtractedTable[] | undefined;
+
+  const mapOcrWordBoxes = (
+    words: OcrWordBox[] | undefined,
+    tx: OcrToPageSpaceTransform | undefined
+  ): OcrWordBox[] | undefined => {
+    if (!words || !tx) return words;
+    return words.map((w) => {
+      const wb = mapOcrBoxToPageSpace({ x0: w.x0, y0: w.y0, x1: w.x1, y1: w.y1 }, tx);
+      const lb = mapOcrBoxToPageSpace({ x0: w.x0, y0: w.lineY0, x1: w.x1, y1: w.lineY1 }, tx);
+      return {
+        ...w,
+        x0: wb.x,
+        y0: wb.y,
+        x1: Math.round((wb.x + wb.width) * 10) / 10,
+        y1: Math.round((wb.y + wb.height) * 10) / 10,
+        lineY0: lb.y,
+        lineY1: Math.round((lb.y + lb.height) * 10) / 10,
+      };
+    });
+  };
+
+  const mapOcrLineBoxes = (
+    lines: OcrLineBox[] | undefined,
+    tx: OcrToPageSpaceTransform | undefined
+  ): OcrLineBox[] | undefined => {
+    if (!lines || !tx) return lines;
+    return lines.map((l) => {
+      const lb = mapOcrBoxToPageSpace({ x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1 }, tx);
+      return {
+        ...l,
+        x0: lb.x,
+        y0: lb.y,
+        x1: Math.round((lb.x + lb.width) * 10) / 10,
+        y1: Math.round((lb.y + lb.height) * 10) / 10,
+      };
+    });
+  };
+
+  const mapUncertainSpans = (
+    spans: UncertainSpan[],
+    tx: OcrToPageSpaceTransform | undefined
+  ): UncertainSpan[] => {
+    if (!tx) return spans;
+    return spans.map((sp) => {
+      if (!sp.bbox) return sp;
+      const b = mapOcrBoxToPageSpace(sp.bbox, tx);
+      return {
+        ...sp,
+        bbox: {
+          x0: b.x,
+          y0: b.y,
+          x1: Math.round((b.x + b.width) * 10) / 10,
+          y1: Math.round((b.y + b.height) * 10) / 10,
+        },
+      };
+    });
+  };
+
+  const mapSuryaBlocksToPage = (
+    blocks: ReconstructedBlock[] | undefined,
+    tx: OcrToPageSpaceTransform | undefined
+  ): ReconstructedBlock[] | undefined => {
+    if (!blocks || !tx) return blocks;
+    return blocks.map((blk) => ({
+      ...blk,
+      bbox: blk.bbox ? mapOcrBoxToPageSpace(blk.bbox, tx) : undefined,
+      cropBbox: blk.cropBbox ? mapOcrBoxToPageSpace(blk.cropBbox, tx) : undefined,
+      spans: blk.spans?.map((sp) => ({
+        ...sp,
+        bbox: sp.bbox ? mapOcrBoxToPageSpace(sp.bbox, tx) : undefined,
+      })),
+      table: blk.table
+        ? { ...blk.table, bbox: blk.table.bbox ? mapOcrBoxToPageSpace(blk.table.bbox, tx) : undefined }
+        : undefined,
+      diagram: blk.diagram
+        ? { ...blk.diagram, bbox: blk.diagram.bbox ? mapOcrBoxToPageSpace(blk.diagram.bbox, tx) : undefined }
+        : undefined,
+    }));
+  };
 
   if (routingPlan.trySuryaFirst) {
     const suryaImageDataUrl =
@@ -1381,9 +1522,20 @@ export async function recognizeWithTesseractPool(
           const cleanedSurya = cleanOcrOutputText(suryaPage.text);
           const suryaScore = scoreOcrCandidate(cleanedSurya, suryaPage.confidence);
           if (suryaPage.confidence >= 55 && suryaScore.alnumChars >= 8) {
-            suryaBlocks = suryaPage.blocks;
-            suryaEquations = suryaPage.equations;
-            suryaTables = suryaPage.tables;
+            const tx = basePrep?.ocrToPageTransform;
+            suryaBlocks = mapSuryaBlocksToPage(suryaPage.blocks, tx);
+            suryaEquations = tx
+              ? suryaPage.equations?.map((f) => ({
+                  ...f,
+                  bbox: f.bbox ? mapOcrBoxToPageSpace(f.bbox, tx) : undefined,
+                }))
+              : suryaPage.equations;
+            suryaTables = tx
+              ? suryaPage.tables?.map((t) => ({
+                  ...t,
+                  bbox: t.bbox ? mapOcrBoxToPageSpace(t.bbox, tx) : undefined,
+                }))
+              : suryaPage.tables;
             const uncertain = (suryaPage.uncertainSpans ?? []).slice();
             for (const sp of detectMathUncertainty(cleanedSurya)) {
               if (!uncertain.some((u) => u.text === sp.text)) uncertain.push(sp);
@@ -1401,13 +1553,17 @@ export async function recognizeWithTesseractPool(
                 warnings,
                 preprocessed: basePrep,
                 orientationCorrectedDeg: 0,
+                pageWidth: basePrep?.pageSpaceWidth ?? basePrep?.width,
+                pageHeight: basePrep?.pageSpaceHeight ?? basePrep?.height,
+                pageRotationDeg: basePrep?.totalRotationDeg ?? 0,
+                ocrToPageTransform: tx,
                 psmUsed: 'SURYA_LAYOUT_OCR',
                 passesRun: 1,
                 ocrEngineUsed: 'surya',
                 visionFallbackUsed: false,
-                uncertainSpans: uncertain,
-                wordBoxes: suryaPage.wordBoxes,
-                lineBoxes: suryaPage.lineBoxes,
+                uncertainSpans: mapUncertainSpans(uncertain, tx),
+                wordBoxes: mapOcrWordBoxes(suryaPage.wordBoxes, tx),
+                lineBoxes: mapOcrLineBoxes(suryaPage.lineBoxes, tx),
                 coordinateGranularity:
                   suryaPage.coordinateGranularity ??
                   (suryaPage.wordBoxes.length > 0
@@ -1435,27 +1591,37 @@ export async function recognizeWithTesseractPool(
             });
             const tessScore = scoreOcrCandidate(tessCross.text, tessCross.confidence);
             const preferSurya = suryaScore.score >= tessScore.score - 4;
-            const activeWords = preferSurya ? suryaPage.wordBoxes : tessCross.wordBoxes;
-            const activeLines = preferSurya ? suryaPage.lineBoxes : tessCross.lineBoxes;
+            const activeWords = mapOcrWordBoxes(
+              preferSurya ? suryaPage.wordBoxes : tessCross.wordBoxes,
+              tx
+            );
+            const activeLines = mapOcrLineBoxes(
+              preferSurya ? suryaPage.lineBoxes : tessCross.lineBoxes,
+              tx
+            );
             return {
               text: preferSurya ? cleanedSurya : tessCross.text,
               confidence: Math.round((suryaPage.confidence + tessCross.confidence) / 2),
               warnings,
               preprocessed: basePrep,
               orientationCorrectedDeg: 0,
+              pageWidth: basePrep?.pageSpaceWidth ?? basePrep?.width,
+              pageHeight: basePrep?.pageSpaceHeight ?? basePrep?.height,
+              pageRotationDeg: basePrep?.totalRotationDeg ?? 0,
+              ocrToPageTransform: tx,
               psmUsed: preferSurya ? 'SURYA+TESSERACT_HYBRID' : 'TESSERACT+SURYA_HYBRID',
               passesRun: 2,
               ocrEngineUsed: 'hybrid_surya_tesseract',
               visionFallbackUsed: false,
-              uncertainSpans: uncertain,
+              uncertainSpans: mapUncertainSpans(uncertain, tx),
               wordBoxes: activeWords,
               lineBoxes: activeLines,
               coordinateGranularity:
                 preferSurya && suryaPage.coordinateGranularity
                   ? suryaPage.coordinateGranularity
-                  : activeWords.length > 0
+                  : (activeWords?.length ?? 0) > 0
                     ? 'word'
-                    : activeLines.length > 0
+                    : (activeLines?.length ?? 0) > 0
                       ? 'line'
                       : 'none',
               perspectiveCorrected: basePrep?.perspectiveCorrected,
@@ -1581,6 +1747,7 @@ export async function recognizeWithTesseractPool(
     !input.skipPreprocessing &&
     (bestScore.validWords < 10 ||
       bestScore.score < 42 ||
+      (best.confidence > 0 && best.confidence < 52) ||
       (best.confidence > 0 && best.confidence < 64 && bestScore.validWords < 28)) &&
     !input.signal?.aborted
   ) {
@@ -1729,24 +1896,33 @@ export async function recognizeWithTesseractPool(
     );
   }
 
+  const finalTx = basePrep?.ocrToPageTransform;
+  const pageWordBoxes = mapOcrWordBoxes(best.wordBoxes, finalTx);
+  const pageLineBoxes = mapOcrLineBoxes(best.lineBoxes, finalTx);
+  const pageUncertainSpans = mapUncertainSpans(uncertainSpans, finalTx);
+
   return {
     text: best.text,
     confidence: best.confidence,
     warnings,
     preprocessed: basePrep,
     orientationCorrectedDeg: bestOrientation,
+    pageWidth: basePrep?.pageSpaceWidth ?? basePrep?.width,
+    pageHeight: basePrep?.pageSpaceHeight ?? basePrep?.height,
+    pageRotationDeg: basePrep?.totalRotationDeg ?? bestOrientation,
+    ocrToPageTransform: finalTx,
     psmUsed: bestPsm,
     passesRun,
     ocrEngineUsed,
     visionFallbackUsed,
     visionFallbackError,
-    uncertainSpans,
-    wordBoxes: best.wordBoxes,
-    lineBoxes: best.lineBoxes,
+    uncertainSpans: pageUncertainSpans,
+    wordBoxes: pageWordBoxes,
+    lineBoxes: pageLineBoxes,
     coordinateGranularity:
-      best.wordBoxes.length > 0
+      (pageWordBoxes?.length ?? 0) > 0
         ? 'word'
-        : best.lineBoxes.length > 0
+        : (pageLineBoxes?.length ?? 0) > 0
           ? 'line'
           : 'none',
     perspectiveCorrected: basePrep?.perspectiveCorrected,

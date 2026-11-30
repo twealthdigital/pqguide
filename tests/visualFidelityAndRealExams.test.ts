@@ -137,7 +137,7 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     assert.ok(page.coordinateGranularity === 'word' || page.coordinateGranularity === 'line');
     assert.ok((page.blocks?.length ?? 0) >= 6, 'Expected reconstructed blocks');
     assert.ok((page.shapes?.length ?? 0) >= 2, 'Expected detected rules/table borders');
-    assert.ok(/^data:image\/(png|jpeg);base64,/.test(page.originalPageImageUrl ?? ''));
+    assert.ok(/^data:image\/(png|jpeg|webp);base64,/.test(page.originalPageImageUrl ?? ''));
 
     // Ground truth text check (OCR accuracy & reading order)
     const truthText =
@@ -200,7 +200,7 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     assert.equal(sanitized.ocrConfidence, null);
     assert.equal(sanitized.uncertainSpans, undefined);
     assert.ok((sanitized.shapes?.length ?? 0) >= 2);
-    assert.ok(/^data:image\/(png|jpeg);base64,/.test(sanitized.originalPageImageUrl ?? ''));
+    assert.ok(/^data:image\/(png|jpeg|webp);base64,/.test(sanitized.originalPageImageUrl ?? ''));
     assert.ok(sanitized.blocks?.some((b) => b.kind === 'logo' && Boolean(b.originalCropDataUrl)));
 
     // Unused test helper guard
@@ -350,7 +350,7 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     );
     // Upright text might yield 270deg correction or OSD detection; ensure readable extraction occurred
     assert.ok(rotPage.wordCount >= 4 || rotText.includes('GNS'), 'Expected text extracted from rotated low-light capture');
-    assert.ok(/^data:image\/(png|jpeg);base64,/.test(rotPage.originalPageImageUrl ?? ''));
+    assert.ok(/^data:image\/(png|jpeg|webp);base64,/.test(rotPage.originalPageImageUrl ?? ''));
 
     // Verify HTR runs independently via custom/server adapter even when Vision fallback is off
     const hwStrokeSvg = `

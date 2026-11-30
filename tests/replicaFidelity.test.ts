@@ -187,8 +187,46 @@ function printTable(rows: Row[]): void {
   );
 }
 
-describe('replica fidelity baseline (current scanner, no behaviour changes)', () => {
-  test('scans every generated page and variant and prints the metrics table', { timeout: 1_800_000 }, async () => {
+import { dataUrlToUint8Array, inspectEncodedImageDimensions } from '../src/services/intelligence/imagePreprocessor.ts';
+
+function collectPageBoxes(page: ExtractedPageContent): Box[] {
+  const boxes: Box[] = [];
+  const addRect = (b?: { x: number; y: number; width: number; height: number }) => {
+    if (b) boxes.push(b);
+  };
+  const addCorners = (b?: { x0: number; y0: number; x1: number; y1: number }) => {
+    if (b) boxes.push({ x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0 });
+  };
+  for (const w of page.wordBoxes ?? []) {
+    addCorners(w);
+    addRect(w.bbox);
+  }
+  for (const l of page.lineBoxes ?? []) {
+    addCorners(l);
+    addRect(l.bbox);
+  }
+  for (const u of page.uncertainSpans ?? []) addCorners(u.bbox);
+  for (const b of page.blocks ?? []) {
+    addRect(b.bbox);
+    addRect(b.cropBbox);
+    for (const sp of b.spans ?? []) addRect(sp.bbox);
+    addRect(b.table?.bbox);
+    addRect(b.diagram?.bbox);
+  }
+  for (const t of page.tables ?? []) addRect(t.bbox);
+  for (const f of page.formulas ?? []) addRect(f.bbox);
+  for (const s of page.shapes ?? []) addRect(s.bbox);
+  for (const d of page.diagrams ?? []) addRect(d.bbox);
+  for (const h of page.handwritingRegions ?? []) addRect(h.bbox);
+  for (const q of page.omrResult ?? []) for (const bb of q.bubbles ?? []) addRect(bb.bbox);
+  for (const ff of page.formFields ?? []) addRect(ff.bbox);
+  for (const sig of page.signatures ?? []) addRect(sig.bbox);
+  for (const st of page.stamps ?? []) addRect(st.bbox);
+  return boxes;
+}
+
+describe('replica fidelity Batch 2 (page space + perspective title page + tiny-crop guard)', () => {
+  test('scans every generated page and variant, meets Batch 2 layout targets, and satisfies page-space invariants', { timeout: 1_800_000 }, async () => {
     const pages = await buildAllTestPages();
     assert.equal(pages.length, 42);
     const rows: Row[] = [];
@@ -200,12 +238,57 @@ describe('replica fidelity baseline (current scanner, no behaviour changes)', ()
         { bypassCache: true, visionFallback: 'off' }
       );
       const secs = (Date.now() - t0) / 1000;
-      const page = out.pages[0];
+      const page = out.pages[0]!;
+      assert.ok(page, `${tp.name}/${tp.variant}: missing page 1`);
+
+      // Part B invariants: single compressed page-space image (<= 1800px), exact dimensions, no duplication, all boxes inside bounds
+      assert.ok(
+        page.originalPageImageUrl && /^data:image\/(webp|jpeg|png);base64,/.test(page.originalPageImageUrl),
+        `${tp.name}/${tp.variant}: expected compressed originalPageImageUrl`
+      );
+      assert.notEqual(
+        page.renderedPreviewUrl,
+        page.originalPageImageUrl,
+        `${tp.name}/${tp.variant}: originalPageImageUrl duplicated into renderedPreviewUrl`
+      );
+      for (const diag of page.diagrams ?? []) {
+        assert.notEqual(
+          diag.dataUrl,
+          page.originalPageImageUrl,
+          `${tp.name}/${tp.variant}: originalPageImageUrl duplicated into diagram ${diag.id}`
+        );
+      }
+      assert.notEqual(
+        out.optimizedPreviewUrl,
+        page.originalPageImageUrl,
+        `${tp.name}/${tp.variant}: originalPageImageUrl duplicated into optimizedPreviewUrl`
+      );
+
+      const decodedPageImg = dataUrlToUint8Array(page.originalPageImageUrl);
+      const dims = inspectEncodedImageDimensions(decodedPageImg.bytes);
+      assert.ok(dims, `${tp.name}/${tp.variant}: unable to parse dimensions of originalPageImageUrl`);
+      assert.equal(page.pageWidth, dims.width, `${tp.name}/${tp.variant}: pageWidth must match stored image`);
+      assert.equal(page.pageHeight, dims.height, `${tp.name}/${tp.variant}: pageHeight must match stored image`);
+      assert.ok(Math.max(dims.width, dims.height) <= 1800, `${tp.name}/${tp.variant}: long edge > 1800`);
+      assert.equal(page.sourcePageWidth, tp.imageWidth, `${tp.name}/${tp.variant}: sourcePageWidth mismatch`);
+      assert.equal(page.sourcePageHeight, tp.imageHeight, `${tp.name}/${tp.variant}: sourcePageHeight mismatch`);
+
+      for (const box of collectPageBoxes(page)) {
+        assert.ok(
+          box.x >= 0 &&
+            box.y >= 0 &&
+            box.width >= 0 &&
+            box.height >= 0 &&
+            box.x + box.width <= dims.width &&
+            box.y + box.height <= dims.height,
+          `${tp.name}/${tp.variant}: bbox ${JSON.stringify(box)} exceeds [${dims.width}x${dims.height}]`
+        );
+      }
 
       const refText = tp.truthBlocks.map((b) => b.text).join(' ');
       const acc = textAccuracy(refText, stripMarkdownTableSyntax(out.extractedText));
 
-      const actual = page ? actualTextBlocks(page, tp) : [];
+      const actual = actualTextBlocks(page, tp);
       const pos = blockPositionError(tp.truthBlocks, actual, tp.width, tp.height);
 
       const matches = matchBlocks(tp.truthBlocks, actual);
@@ -216,7 +299,7 @@ describe('replica fidelity baseline (current scanner, no behaviour changes)', ()
 
       const fig = figureMatch(
         tp.truthFigureBoxes.map((f) => f.bbox),
-        page ? actualFigureBoxes(page, tp) : []
+        actualFigureBoxes(page, tp)
       );
 
       const badness =
@@ -251,6 +334,17 @@ describe('replica fidelity baseline (current scanner, no behaviour changes)', ()
       for (const [k, v] of Object.entries(r)) {
         if (typeof v === 'number') assert.ok(Number.isFinite(v), `${r.page}/${r.variant}: ${k} is not finite (${v})`);
       }
+      assert.ok(r.within >= 0.98, `${r.page}/${r.variant}: within 1.5% is ${(r.within * 100).toFixed(1)}% (< 98%)`);
+      assert.ok(r.order >= 0.98, `${r.page}/${r.variant}: order is ${r.order.toFixed(2)} (< 0.98)`);
+      if (r.page === 'title_centered' && r.variant === 'perspective') {
+        assert.ok(r.matched >= 5, `title_centered/perspective matched ${r.matched}/${r.expected} (< 5/5)`);
+        assert.ok(r.order >= 0.98, `title_centered/perspective order ${r.order.toFixed(2)} (< 0.98)`);
+      }
     }
+
+    const meanDx = rows.reduce((s, r) => s + r.dx, 0) / rows.length;
+    const meanDy = rows.reduce((s, r) => s + r.dy, 0) / rows.length;
+    assert.ok(meanDx <= 0.2, `MEAN dx% = ${meanDx.toFixed(2)}% (> 0.2%)`);
+    assert.ok(meanDy <= 0.3, `MEAN dy% = ${meanDy.toFixed(2)}% (> 0.3%)`);
   });
 });

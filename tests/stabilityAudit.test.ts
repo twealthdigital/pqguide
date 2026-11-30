@@ -3,13 +3,17 @@ import { after, describe, test } from 'node:test';
 import { jsPDF } from 'jspdf';
 import sharp from 'sharp';
 import {
+  enforcePageSpaceBounds,
   scanSingleAcademicInput,
 } from '../src/services/intelligence/documentScannerEngine.ts';
 import {
   detectMathUncertainty,
+  getTesseractRecognizeCallCount,
   recognizeWithTesseractPool,
+  resetTesseractRecognizeCallCount,
   shutdownOcrWorkerPool,
 } from '../src/services/intelligence/ocrEngine.ts';
+import { createBasePage, degradePage } from './helpers/pageFactory.ts';
 import {
   queryServerOcrCapabilities,
   resetCachedOcrCapabilities,
@@ -345,6 +349,117 @@ describe('PQGuide OCR & Document Scanner Final Stability Audit', () => {
     resetCachedOcrCapabilities();
     const [c1, c2] = await Promise.all([queryServerOcrCapabilities(), queryServerOcrCapabilities()]);
     assert.equal(c1, c2);
+  });
+
+  test('7. Page-space coordinate mapping: 2deg rotation + upscale + perspective lands OCR word centers within 1% of truth', async () => {
+    const base = await createBasePage('title_centered');
+    // Apply 2-deg rotation first, then perspective warp via degradePage so both rotation, perspective, and 1.9x upscale execute
+    const rotVariant = await degradePage(base, 'rotate2');
+    const perspVariant = await degradePage(base, 'perspective');
+
+    for (const [label, tp] of [
+      ['rotate2', rotVariant],
+      ['perspective', perspVariant],
+    ] as const) {
+      const out = await scanSingleAcademicInput(
+        { name: tp.fileName, type: tp.mimeType, size: tp.bytes.byteLength, bytes: tp.bytes },
+        { bypassCache: true, visionFallback: 'off' }
+      );
+      const pg = out.pages[0]!;
+      assert.ok(pg.pageWidth && pg.pageHeight, `${label}: expected pageWidth/pageHeight`);
+      assert.ok(
+        pg.originalPageImageUrl?.startsWith('data:image/webp;base64,') ||
+          pg.originalPageImageUrl?.startsWith('data:image/jpeg;base64,'),
+        `${label}: expected compressed page-space image URL`
+      );
+      assert.notEqual(
+        pg.renderedPreviewUrl,
+        pg.originalPageImageUrl,
+        `${label}: originalPageImageUrl must not be duplicated into renderedPreviewUrl`
+      );
+      assert.ok(pg.wordBoxes && pg.wordBoxes.length > 0, `${label}: expected page-space wordBoxes`);
+
+      // Check OCR word box centers mapped back from page space -> truth space land within 1% of truth block height/y
+      const sy = tp.height / pg.pageHeight!;
+      const firstBlock = tp.truthBlocks[0]!;
+      const truthCenterY = firstBlock.bbox.y + firstBlock.bbox.height / 2;
+      const matchingWords = pg.wordBoxes!.filter((w) => /UNIVERSITY|LAGOS/i.test(w.text));
+      assert.ok(matchingWords.length >= 1, `${label}: expected UNIVERSITY/LAGOS wordBoxes`);
+      const avgWordCenterY =
+        matchingWords.reduce((sum, w) => sum + ((w.y0 + w.y1) / 2) * sy, 0) / matchingWords.length;
+      const dyPct = (Math.abs(avgWordCenterY - truthCenterY) / tp.height) * 100;
+      assert.ok(
+        dyPct <= 1.0,
+        `${label}: expected OCR word center dy <= 1.0% of page height, got ${dyPct.toFixed(2)}%`
+      );
+    }
+
+    // Verify enforcePageSpaceBounds clamps out-of-bounds boxes and attaches warning
+    const syntheticPage = {
+      pageNumber: 1,
+      text: 'Sample',
+      wordCount: 1,
+      ocrApplied: true,
+      ocrConfidence: 90,
+      pageWidth: 1000,
+      pageHeight: 1400,
+      wordBoxes: [
+        {
+          text: 'Test',
+          confidence: 90,
+          x0: -15,
+          y0: -10,
+          x1: 1025,
+          y1: 1430,
+          bbox: { x: -15, y: -10, width: 1040, height: 1440 },
+        },
+      ],
+      diagrams: [],
+      tables: [],
+      formulas: [],
+      warnings: [],
+    };
+    const bounded = enforcePageSpaceBounds(syntheticPage);
+    assert.equal(bounded.wordBoxes![0]!.x0, 0);
+    assert.equal(bounded.wordBoxes![0]!.y0, 0);
+    assert.equal(bounded.wordBoxes![0]!.x1, 1000);
+    assert.equal(bounded.wordBoxes![0]!.y1, 1400);
+    assert.ok(bounded.warnings.some((w) => /Clamped/i.test(w)));
+  });
+
+  test('8. Tiny crops (< 8px on either axis, e.g. 1x36) are skipped cleanly without calling Tesseract', async () => {
+    const tinyPng = new Uint8Array(
+      await sharp({
+        create: {
+          width: 1,
+          height: 36,
+          channels: 3,
+          background: { r: 24, g: 24, b: 24 },
+        },
+      })
+        .png()
+        .toBuffer()
+    );
+
+    resetTesseractRecognizeCallCount();
+    const res = await recognizeWithTesseractPool({
+      bytes: tinyPng,
+      mimeType: 'image/png',
+      skipPreprocessing: true,
+      visionFallback: 'off',
+    });
+    assert.equal(res.text, '');
+    assert.equal(res.passesRun, 0);
+    assert.equal(res.psmUsed, 'SKIPPED_TINY_CROP');
+    assert.equal(getTesseractRecognizeCallCount(), 0);
+
+    resetTesseractRecognizeCallCount();
+    const scanOut = await scanSingleAcademicInput(
+      { name: 'tiny_1x36.png', type: 'image/png', size: tinyPng.byteLength, bytes: tinyPng },
+      { bypassCache: true, visionFallback: 'off' }
+    );
+    assert.equal(getTesseractRecognizeCallCount(), 0);
+    assert.ok(scanOut.pages[0]?.pageWidth && scanOut.pages[0]?.pageHeight);
   });
 });
 
