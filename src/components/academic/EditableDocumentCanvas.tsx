@@ -161,6 +161,20 @@ const PageText: React.FC<{
               padding: 0,
             }}
           />
+        ) : text.trim() ? (
+          <span
+            className="block whitespace-nowrap text-[#111111]"
+            style={{
+              fontSize,
+              lineHeight: 1,
+              fontFamily: 'Arial, Helvetica, sans-serif',
+              fontWeight: bold ? 700 : 400,
+              fontStyle: italic ? 'italic' : 'normal',
+              overflow: 'visible',
+            }}
+          >
+            {text}
+          </span>
         ) : (
           <div className="absolute inset-0 bg-white">
             <div className="absolute inset-x-0 top-1/2 border-b-2 border-red-600" />
@@ -318,7 +332,9 @@ const FormulaRegion: React.FC<{
 }> = ({ formula, box, pageWidth, pageHeight, editing, value, onChange }) => {
   const confidenceIsLow = typeof formula.confidence === 'number' &&
     (formula.confidence > 1 ? formula.confidence < 70 : formula.confidence < 0.7);
-  const uncertain = Boolean(formula.uncertain || !value.trim() || confidenceIsLow);
+  const manuallyCorrected = value.trim() !== (formula.latex || '').trim();
+  const uncertain = !value.trim() ||
+    (!manuallyCorrected && Boolean(formula.uncertain || confidenceIsLow));
   return (
     <div
       style={{
