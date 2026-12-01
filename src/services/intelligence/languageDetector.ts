@@ -106,7 +106,7 @@ export function getInstalledOcrLanguages(): string[] {
 }
 
 /**
- * Resolves the active Tesseract language string for OCR (`eng` default, or `eng+yor` when Yoruba cues exist).
+ * Resolves the active Tesseract language string for OCR (`eng` default, or the dedicated `yor` model when Yoruba cues are present).
  */
 export function selectTesseractLanguageParam(
   hintText?: string,
@@ -118,7 +118,7 @@ export function selectTesseractLanguageParam(
     (normalized.match(/[ẹọṣńǹẸỌṢŃǸ]/g) || []).length +
     (normalized.match(/\b(yorùbá|ìbéèrè|ìdáhùn|àpẹẹrẹ|ẹ̀kọ́|ọ̀rọ̀)\b/gi) || []).length;
   if (yorubaHits >= 2 && installedOcrModels.includes('yor')) {
-    return 'eng+yor';
+    return 'yor';
   }
   return 'eng';
 }

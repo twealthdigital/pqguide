@@ -33,7 +33,7 @@ This document specifies PQGuide's production upgrade from its baseline local OCR
   - **Conservative Post-OCR Repair**: Repairs deterministic ligature/hyphenation artifacts while tagging ambiguous numeric/math tokens into `uncertainSpans` (zero hallucination).
 
 ### Stage 3 — Genuine Handwriting Transcription & Nigerian Language Support
-- Install `@tesseract.js-data/yor` locally (`eng` remains default; `eng+yor` auto-selected when Yoruba orthography is detected).
+- Install `@tesseract.js-data/yor` locally (`eng` remains default; `yor` selected when Yoruba orthography is detected).
 - Upgrade `src/services/intelligence/languageDetector.ts`:
   - Add Yoruba (`yor`), Hausa (`hau`), and Igbo (`ibo`) detection heuristics plus `normalizeNigerianDiacriticsNfc()` so decomposed Unicode combining dot-below / tonal marks merge back into clean NFC characters (`e + \u0323 -> ẹ`).
   - Document honestly when local Tesseract lacks upstream `hau.traineddata` / `ibo.traineddata` and automatically route those pages through Surya (`ha` native + Latin cross-lingual) or server Vision OCR when available.
@@ -70,7 +70,7 @@ This document specifies PQGuide's production upgrade from its baseline local OCR
 |     - [Path A] Surya Available & (Multi-col / Equations / Tables / Complex)       |
 |         -> POST /api/documents/surya-ocr -> Layout + Equations + Tables + Boxes   |
 |     - [Path B] Local Fallback / Simple Clean Print / Surya Unavailable            |
-|         -> Tesseract.js Pool (eng default, eng+yor auto) + Low-Conf Line Re-OCR   |
+|         -> Tesseract.js Pool (eng default, yor auto for Yoruba-heavy text) + Low-Conf Line Re-OCR   |
 |     - [Path C] Confidence < Threshold OR Heavy Noise OR Sparse Math/Table         |
 |         -> POST /api/documents/vision-ocr (Gemini / OpenAI-compatible)            |
 |  5. Handwriting Region Cropping -> POST /api/documents/handwriting-ocr            |
