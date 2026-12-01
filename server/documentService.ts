@@ -1075,7 +1075,8 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
 
       const formulas = data.formulas.flatMap((formula) => {
         const box = formula.bbox;
-        const type = formula.type === 'embedding' ? 'embedding' : 'isolated';
+        const type: 'embedding' | 'isolated' =
+          formula.type === 'embedding' ? 'embedding' : 'isolated';
         if (
           !formula.latex?.trim() ||
           !box ||
