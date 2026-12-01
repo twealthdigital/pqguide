@@ -920,10 +920,11 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
     }
 
     const service = validateConfiguredServiceUrl(env.PIX2TEXT_SERVICE_URL);
-    if (!service.valid || !service.normalizedUrl) {
+    const token = env.PIX2TEXT_API_TOKEN?.trim();
+    if (!service.valid || !service.normalizedUrl || !token) {
       return {
         status: 503,
-        body: { ok: false, error: 'Pix2Text formula service is not configured.' },
+        body: { ok: false, error: 'Pix2Text formula service URL and API token are not configured.' },
       };
     }
 
@@ -947,8 +948,7 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
       const form = new FormData();
       form.append('image', new Blob([bytes], { type: 'image/png' }), 'formula.png');
       const headers: Record<string, string> = {};
-      const token = env.PIX2TEXT_API_TOKEN?.trim();
-      if (token) headers.Authorization = `Bearer ${token}`;
+      headers.Authorization = `Bearer ${token}`;
 
       const upstream = await fetchImpl(`${service.normalizedUrl}/formula`, {
         method: 'POST',
