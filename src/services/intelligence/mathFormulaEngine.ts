@@ -677,27 +677,40 @@ export async function extractMathFormulasAdvanced(
       const scaleY = pageImage.coordinateHeight / Math.max(1, pageImage.height);
       for (const region of rawRegions.slice(0, 40)) {
         if (
-          !region.latex?.trim() ||
           ![region.bbox.x, region.bbox.y, region.bbox.width, region.bbox.height]
             .every((value) => Number.isFinite(value)) ||
           region.bbox.width <= 0 ||
           region.bbox.height <= 0
         ) continue;
 
+        const sourceX = region.bbox.x * scaleX;
+        const sourceY = region.bbox.y * scaleY;
         const bbox = {
-          x: Math.max(0, region.bbox.x * scaleX),
-          y: Math.max(0, region.bbox.y * scaleY),
-          width: Math.min(pageImage.coordinateWidth, region.bbox.x * scaleX + region.bbox.width * scaleX) -
-            Math.max(0, region.bbox.x * scaleX),
-          height: Math.min(pageImage.coordinateHeight, region.bbox.y * scaleY + region.bbox.height * scaleY) -
-            Math.max(0, region.bbox.y * scaleY),
+          x: Math.max(0, sourceX),
+          y: Math.max(0, sourceY),
+          width: Math.min(pageImage.coordinateWidth, sourceX + region.bbox.width * scaleX) -
+            Math.max(0, sourceX),
+          height: Math.min(pageImage.coordinateHeight, sourceY + region.bbox.height * scaleY) -
+            Math.max(0, sourceY),
         };
         if (bbox.width <= 0 || bbox.height <= 0) continue;
 
-        const confidence = Math.max(0, Math.min(1, region.confidence));
-        const latex = region.latex.trim();
+        let latex = region.latex?.trim() || '';
+        let confidence = Math.max(0, Math.min(1, region.confidence));
+        // Try the dedicated crop recognizer once more; if it still cannot read
+        // the formula, keep the region blank so the canvas draws a red box.
+        if (!latex) {
+          const recovered = await recognizeFormula('', bbox);
+          if (recovered?.latex?.trim()) {
+            latex = recovered.latex.trim();
+            confidence = Math.max(0, Math.min(1, recovered.confidence));
+          } else {
+            confidence = 0;
+          }
+        }
         const key = latex.replace(/\s+/g, '');
-        if (seen.has(key) || detectedFormulaRegions.some((existing) => formulaOverlap(existing.bbox, bbox) >= 0.72)) {
+        if ((key && seen.has(key)) ||
+            detectedFormulaRegions.some((existing) => formulaOverlap(existing.bbox, bbox) >= 0.72)) {
           continue;
         }
         detectedFormulaRegions.push({
@@ -706,16 +719,20 @@ export async function extractMathFormulasAdvanced(
           type: region.type,
           bbox,
         });
-        seen.add(key);
+        if (key) seen.add(key);
         results.push({
           id: `p${pageNumber}-pix2text-${seq++}`,
           pageNumber,
           rawText: latex,
           latex,
           displayMode: region.type === 'isolated',
-          kind: classifyMathKind(latex, latex),
-          uncertain: confidence < 0.68,
-          uncertaintyReason: confidence < 0.68 ? 'Pix2Text formula recognition confidence is low; verify the formula.' : undefined,
+          kind: latex ? classifyMathKind(latex, latex) : 'general_equation',
+          uncertain: !latex || confidence < 0.68,
+          uncertaintyReason: !latex
+            ? 'Formula was detected but could not be recognized; enter it manually.'
+            : confidence < 0.68
+              ? 'Pix2Text formula recognition confidence is low; verify the formula.'
+              : undefined,
           sourceMethod: 'math_adapter',
           confidence: Number(confidence.toFixed(2)),
           bbox,
