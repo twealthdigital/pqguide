@@ -588,12 +588,12 @@ export function injectInlineLatexIntoText(line: string): string {
       s = s.replace(/(√\([^)]+\)|√[A-Za-z0-9]+)/g, (m) => `$${convertRawEquationToLatex(m)}$`);
       // Explicit algebraic fraction (num)/(den)
       s = s.replace(/\(([^()]{1,32})\)\s*\/\s*\(([^()]{1,32})\)/g, (m) => `$${convertRawEquationToLatex(m)}$`);
-            // Simple inline fractions such as 1/2 or x/y; longer IDs and dates stay plain text.
+      // Simple inline fractions such as 1/2 or x/y; longer IDs and dates stay plain text.
       s = s.replace(
         /(?<![A-Za-z0-9_/])((?:\d{1,3}(?:\.\d+)?|[A-Za-z]))\s*\/\s*((?:\d{1,3}(?:\.\d+)?|[A-Za-z]))(?![A-Za-z0-9_/])/g,
         (m) => `$${convertRawEquationToLatex(m)}$`
       );
-// Integrals / summations / Greek math symbols with adjacent variables
+      // Integrals / summations / Greek math symbols with adjacent variables
       s = s.replace(
         /([∑∫∂∇±×÷≤≥≠≈α-ωΑ-Ω](?:\s*[A-Za-z0-9_^{}()+\-*/=,.]+){0,4})/g,
         (m) => {
