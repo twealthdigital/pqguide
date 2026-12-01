@@ -592,6 +592,32 @@ export function createDocumentHttpHandlers(
     sendJson(res, result.status, result.body);
   }
 
+  async function handlePix2TextFormula(
+    req: NodeHttpRequest,
+    res: NodeHttpResponse
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+    const originCheck = checkSameOriginRequest(req);
+    if (!originCheck.ok) {
+      sendJson(res, 403, { ok: false, error: originCheck.error });
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req, MAX_DOC_BODY_BYTES);
+    } catch (err) {
+      const code = err instanceof Error && err.message === 'BODY_TOO_LARGE' ? 413 : 400;
+      sendJson(res, code, { ok: false, error: 'Invalid Pix2Text formula payload.' });
+      return;
+    }
+    const result = await engine.performPix2TextFormula({ body });
+    sendJson(res, result.status, result.body);
+  }
+
   async function handleCrossCheck(
     req: NodeHttpRequest,
     res: NodeHttpResponse
@@ -667,6 +693,7 @@ export function createDocumentHttpHandlers(
     handleSuryaOcr,
     handleHandwritingOcr,
     handleVisionOcr,
+    handlePix2TextFormula,
     handleValidate,
     handleCrossCheck,
   };
