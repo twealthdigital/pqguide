@@ -23,8 +23,11 @@ function detectPageFormat(page: ExtractedPageContent, width: number, height: num
   const near = (value: number, target: number) => Math.abs(value - target) / target < 0.035;
   const isA3Points = near(longSide, 1191) && near(shortSide, 842);
   const isA4Points = near(longSide, 842) && near(shortSide, 595);
+  // Raster pages often lack physical paper-size metadata.
+  // A common 300-DPI A3 scan is about 4961 x 3508 px; an A4 scan
+  // around 2480 x 3508 px should remain A4.
   const isA3Raster = !isA3Points && !isA4Points &&
-    (longSide >= 3900 || (longSide >= 3300 && shortSide >= 2300));
+    longSide >= 4500 && shortSide >= 3200;
   const size = isA3Points || isA3Raster ? 'A3' : isA4Points || longSide < 5000 ? 'A4' : 'Custom';
   return size + ' ' + (width > height ? 'landscape' : 'portrait');
 }
