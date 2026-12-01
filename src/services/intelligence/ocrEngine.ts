@@ -21,10 +21,13 @@ import type {
   UncertainSpan,
 } from '../../core/types';
 import {
+  cropGrayscale,
+  encodeGrayToPngDataUrl,
   inspectEncodedImageDimensions,
   isOcrInputTooSmall,
   mapOcrBoxToPageSpace,
   preprocessImageForOcr,
+  resizeGrayscaleBilinear,
   uint8ToBase64DataUrl,
   type OcrToPageSpaceTransform,
   type PreprocessedImageResult,
@@ -1186,6 +1189,7 @@ async function runPooledRecognition(params: {
   signal?: AbortSignal;
   timeoutMs: number;
   onProgress?: (pct: number, statusText: string) => void;
+  charWhitelist?: string;
 }): Promise<{
   text: string;
   confidence: number;
@@ -1207,6 +1211,8 @@ async function runPooledRecognition(params: {
       tessedit_pageseg_mode: params.psm,
       user_defined_dpi: '300',
       preserve_interword_spaces: '1',
+      // Empty string resets any prior region-specific whitelist on the pooled worker.
+      tessedit_char_whitelist: params.charWhitelist ?? '',
     });
 
     slot.onProgress = params.onProgress;
@@ -1849,7 +1855,95 @@ export async function recognizeWithTesseractPool(
     }
   }
 
-  // Pass 5: Optional Hybrid Vision OCR Fallback for difficult / low-confidence / uncertain pages
+  // Pass 5: Zoom and re-read only the lowest-confidence OCR lines with local Tesseract SINGLE_LINE.
+  // Crop coordinates remain in OCR space and are mapped back to the same page frame before merge.
+  let refinedLineCount = 0;
+  if (!input.skipPreprocessing && basePrep?.ocrGray && best.lineBoxes.length > 0 && !input.signal?.aborted) {
+    const pageW = basePrep.width;
+    const pageH = basePrep.height;
+    const targets = [...best.lineBoxes]
+      .filter((line) =>
+        line.confidence > 0 && line.confidence < 58 &&
+        line.x1 - line.x0 >= 8 && line.y1 - line.y0 >= 8
+      )
+      .sort((a, b) => a.confidence - b.confidence)
+      .slice(0, 3);
+
+    for (const line of targets) {
+      if (input.signal?.aborted) break;
+      const lineHeight = Math.max(8, line.y1 - line.y0);
+      const padX = Math.max(8, Math.round(lineHeight * 0.7));
+      const padY = Math.max(4, Math.round(lineHeight * 0.35));
+      const left = Math.max(0, Math.floor(line.x0 - padX));
+      const top = Math.max(0, Math.floor(line.y0 - padY));
+      const right = Math.min(pageW, Math.ceil(line.x1 + padX));
+      const bottom = Math.min(pageH, Math.ceil(line.y1 + padY));
+      const cropW = right - left;
+      const cropH = bottom - top;
+      // The 8px guard is checked before crop encoding and again by runPooledRecognition.
+      if (isOcrInputTooSmall(cropW, cropH)) continue;
+      const crop = cropGrayscale(basePrep.ocrGray, pageW, pageH, {
+        left, top, width: cropW, height: cropH,
+      });
+      const scale = Math.min(3, Math.max(1.5, 42 / Math.max(8, crop.height)));
+      const zoom = resizeGrayscaleBilinear(
+        crop.gray, crop.width, crop.height,
+        Math.max(8, Math.round(crop.width * scale)),
+        Math.max(8, Math.round(crop.height * scale))
+      );
+      if (isOcrInputTooSmall(zoom.width, zoom.height)) continue;
+      try {
+        const encoded = await encodeGrayToPngDataUrl(zoom.gray, zoom.width, zoom.height);
+        const numericOnly = /^[\s\d.,:;/%()+\-=×÷<>^_]+$/u.test(line.text);
+        const retry = await runPooledRecognition({
+          source: encoded.dataUrl,
+          psm: PSM.SINGLE_LINE,
+          lang: activeRecognitionLang,
+          signal: input.signal,
+          timeoutMs,
+          charWhitelist: numericOnly ? '0123456789.,:;/%()+-=<>^_×÷' : undefined,
+        });
+        const candidateText = retry.text.trim();
+        if (!candidateText) continue;
+        const oldScore = scoreOcrCandidate(line.text, line.confidence);
+        const retryScore = scoreOcrCandidate(candidateText, retry.confidence);
+        if (retryScore.score <= oldScore.score + 2 && retry.confidence < line.confidence + 8) continue;
+
+        const textAt = best.text.indexOf(line.text);
+        if (textAt >= 0) {
+          best.text = best.text.slice(0, textAt) + candidateText + best.text.slice(textAt + line.text.length);
+        }
+        const targetIndex = best.lineBoxes.indexOf(line);
+        if (targetIndex >= 0) {
+          best.lineBoxes[targetIndex] = { ...line, text: candidateText, confidence: retry.confidence };
+        }
+        const nearLine = (word: OcrWordBox) =>
+          word.lineY1 >= line.y0 - padY && word.lineY0 <= line.y1 + padY &&
+          word.x1 >= line.x0 - padX && word.x0 <= line.x1 + padX;
+        const retainedWords = best.wordBoxes.filter((word) => !nearLine(word));
+        const scaledWords = retry.wordBoxes.map((word) => ({
+          ...word,
+          x0: left + word.x0 / scale,
+          y0: top + word.y0 / scale,
+          x1: left + word.x1 / scale,
+          y1: top + word.y1 / scale,
+          lineY0: top + word.lineY0 / scale,
+          lineY1: top + word.lineY1 / scale,
+        }));
+        best.wordBoxes = [...retainedWords, ...scaledWords];
+        refinedLineCount += 1;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') throw err;
+        // Leave the original line and all of its geometry intact if the retry fails.
+      }
+    }
+    if (refinedLineCount > 0) {
+      bestScore = scoreOcrCandidate(best.text, best.confidence);
+      warnings.push(`Locally re-read ${refinedLineCount} low-confidence line(s) at higher resolution.`);
+    }
+  }
+
+  // Pass 6: Optional Hybrid Vision OCR Fallback for difficult / low-confidence / uncertain pages
   let ocrEngineUsed: OcrExecutionResult['ocrEngineUsed'] = 'tesseract';
   let visionFallbackUsed = false;
   let visionFallbackError: string | undefined;

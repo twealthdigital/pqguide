@@ -265,6 +265,42 @@ export function applyConservativeOcrRepairs(rawText: string): {
   out = out.replace(/\b([A-Za-z])_\s+([A-Za-z0-9]{1,3})\b/g, '$1_$2');
   if (out !== beforeCaret) repairs.push('math_caret_subscript_artifact_repair');
 
+  // Repair highly constrained OCR confusions only in numeric contexts (never in ordinary words).
+  const beforeNumeric = out;
+  out = out
+    .replace(/\b([0-9][0-9OIl]{1,5})(?=[.)\s/:,-]|$)/g, (token) =>
+      /\d/.test(token) ? token.replace(/O/g, '0').replace(/[Il]/g, '1') : token
+    )
+    .replace(/\b([A-Z]{2,8}\s+)([0-9][0-9OIl]{1,5})\b/g, (_m, prefix: string, code: string) =>
+      prefix + code.replace(/O/g, '0').replace(/[Il]/g, '1')
+    );
+  if (out !== beforeNumeric) repairs.push('numeric_context_confusion_repair');
+
+  // Exact exam-vocabulary map: only known complete-word confusions are changed.
+  const vocabularyRepairs: Record<string, string> = {
+    exarn: 'exam',
+    exarnination: 'examination',
+    cornputer: 'computer',
+    systern: 'system',
+    rnethod: 'method',
+    rnathematics: 'mathematics',
+    rnatrix: 'matrix',
+    prograrnming: 'programming',
+    vvith: 'with',
+    vvhere: 'where',
+    betvveen: 'between',
+    nevvton: 'newton',
+  };
+  const beforeVocabulary = out;
+  out = out.replace(/\b[A-Za-z]+\b/g, (word) => {
+    const replacement = vocabularyRepairs[word.toLowerCase()];
+    if (!replacement) return word;
+    return word[0] === word[0].toUpperCase()
+      ? replacement[0].toUpperCase() + replacement.slice(1)
+      : replacement;
+  });
+  if (out !== beforeVocabulary) repairs.push('known_exam_vocabulary_repair');
+
   // Rejoin soft-hyphenated lowercase English/Latin prose words across line breaks
   const beforeHyphen = out;
   out = out.replace(/([a-z]{3,})-\n([a-z]{3,})/g, '$1$2');

@@ -13,7 +13,8 @@ import {
   linkMultiPageTables,
 } from '../src/services/intelligence/advancedTableExtractor.ts';
 import { extractMathFormulasAdvanced, injectInlineLatexIntoText } from '../src/services/intelligence/mathFormulaEngine.ts';
-import { scoreOcrCandidate } from '../src/services/intelligence/ocrEngine.ts';
+import { scoreOcrCandidate, recognizeWithTesseractPool, getTesseractRecognizeCallCount, resetTesseractRecognizeCallCount } from '../src/services/intelligence/ocrEngine.ts';
+import { applyConservativeOcrRepairs } from '../src/services/intelligence/ocrRouter.ts';
 import {
   classifyDiagramTypeFromSignals,
   extractRasterDiagramsFromGrayscale,
@@ -75,6 +76,29 @@ describe('Advanced Academic Document Scanning Modules', () => {
       prep.qualityMetrics.actionableWarnings && prep.qualityMetrics.actionableWarnings.length >= 1,
       'Expected actionable warnings on poor scan quality'
     );
+  });
+
+  test('1b. Conservative local OCR repairs fix numeric context and known exam vocabulary only', () => {
+    const repaired = applyConservativeOcrRepairs('CSC 3O4\nexarnination\nvvith 10O marks\nnormal prose');
+    assert.match(repaired.text, /CSC 304/);
+    assert.match(repaired.text, /examination/);
+    assert.match(repaired.text, /with 100 marks/);
+    assert.match(repaired.text, /normal prose/);
+    assert.ok(repaired.repairsApplied.includes('numeric_context_confusion_repair'));
+    assert.ok(repaired.repairsApplied.includes('known_exam_vocabulary_repair'));
+    const untouched = applyConservativeOcrRepairs('OIL is a normal word; CSC 304 remains valid.');
+    assert.match(untouched.text, /OIL is a normal word/);
+  });
+
+  test('1c. The local OCR entry point never sends a crop under 8px to Tesseract', async () => {
+    const tiny = await svgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="7" height="24"><rect width="7" height="24" fill="#fff"/></svg>');
+    resetTesseractRecognizeCallCount();
+    const result = await recognizeWithTesseractPool({
+      bytes: tiny, mimeType: 'image/png', engineMode: 'tesseract', visionFallback: 'off',
+    });
+    assert.equal(result.passesRun, 0);
+    assert.equal(result.psmUsed, 'SKIPPED_TINY_CROP');
+    assert.equal(getTesseractRecognizeCallCount(), 0);
   });
 
   test('1a. Otsu and Wolf local thresholding preserve dimensions, source pixels and foreground/background separation', async () => {
