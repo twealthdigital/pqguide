@@ -6,12 +6,12 @@ from typing import Any
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image, UnidentifiedImageError
-from pix2text import Pix2Text
+from pix2text import LatexOCR
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 DEVICE = os.getenv("PIX2TEXT_DEVICE", "cpu")
 API_TOKEN = os.getenv("PIX2TEXT_API_TOKEN", "").strip()
-MODEL: Pix2Text | None = None
+MODEL: LatexOCR | None = None
 MODEL_LOCK = threading.Lock()
 
 app = FastAPI(title="PQGuide Pix2Text Formula OCR", version="1.0.0")
@@ -20,7 +20,9 @@ app = FastAPI(title="PQGuide Pix2Text Formula OCR", version="1.0.0")
 @app.on_event("startup")
 def load_model() -> None:
     global MODEL
-    MODEL = Pix2Text.from_config(device=DEVICE)
+    if not API_TOKEN:
+        raise RuntimeError("PIX2TEXT_API_TOKEN must be configured before the service starts.")
+    MODEL = LatexOCR(device=DEVICE)
 
 
 @app.get("/health")
@@ -32,7 +34,7 @@ def recognize_formula(image: Image.Image) -> dict[str, Any]:
     if MODEL is None:
         raise RuntimeError("Pix2Text model has not finished loading.")
     with MODEL_LOCK:
-        result = MODEL.recognize_formula(image, return_text=False)
+        result = MODEL.recognize(image, use_post_process=True, return_text=False)
 
     if isinstance(result, list):
         result = result[0] if result else {}
