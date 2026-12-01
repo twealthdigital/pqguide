@@ -383,6 +383,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
           confidence: word.confidence,
           bold: word.bold,
           italic: word.italic,
+          pointSize: word.pointSize,
           uncertain: isTextUncertain(
             word.bbox || {
               x: word.x0, y: word.y0,
