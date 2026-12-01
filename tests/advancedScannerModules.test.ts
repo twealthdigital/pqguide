@@ -123,6 +123,39 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.equal(getTesseractRecognizeCallCount(), 0);
   });
 
+  test('1aa. Curved text-row dewarping reduces horizontal baseline displacement and preserves frame size', async () => {
+    const width = 480, height = 320, gray = new Uint8Array(width * height).fill(248);
+    const amplitude = 24;
+    for (const baseline of [70, 115, 160, 205, 250]) {
+      for (let x = 24; x < width - 24; x += 1) {
+        const displacement = amplitude * Math.sin(Math.PI * x / (width - 1));
+        const y0 = Math.round(baseline + displacement);
+        for (let dy = -2; dy <= 2; dy += 1) {
+          for (let dx = 0; dx < 3; dx += 1) gray[(y0 + dy) * width + x] = 18;
+        }
+      }
+    }
+    const result = (await import('../src/services/intelligence/imagePreprocessor.ts')).dewarpCurvedTextRows(gray, width, height);
+    assert.equal(result.gray.length, gray.length);
+    assert.equal(result.corrected, true, 'synthetic curved baselines should trigger the dewarp path');
+    assert.ok(result.offsetsByTile.length >= 4);
+    const lineVariance = (pixels: Uint8Array): number => {
+      const shifts: number[] = [];
+      for (let x0 = 20; x0 < width - 20; x0 += 24) {
+        let sumY = 0, count = 0;
+        for (let y = 45; y < 285; y += 1) {
+          let ink = 0;
+          for (let x = x0; x < Math.min(width, x0 + 24); x += 1) if (pixels[y * width + x] < 100) ink += 1;
+          if (ink >= 6) { sumY += y * ink; count += ink; }
+        }
+        if (count > 0) shifts.push(sumY / count);
+      }
+      const mean = shifts.reduce((a, b) => a + b, 0) / shifts.length;
+      return shifts.reduce((a, b) => a + (b - mean) ** 2, 0) / shifts.length;
+    };
+    assert.ok(lineVariance(result.gray) < lineVariance(gray), 'dewarp must reduce measured row displacement variance');
+  });
+
   test('1a. Otsu and Wolf local thresholding preserve dimensions, source pixels and foreground/background separation', async () => {
     const width = 240, height = 160;
     const gray = new Uint8Array(width * height);

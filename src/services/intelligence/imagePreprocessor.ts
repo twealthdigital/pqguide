@@ -1909,6 +1909,198 @@ export function applyWolfBinarization(
   return out;
 }
 
+
+export interface CurvedPageDewarpResult {
+  gray: Uint8Array;
+  offsetsByTile: number[];
+  tileWidth: number;
+  corrected: boolean;
+  confidence: number;
+}
+
+/**
+ * Estimates page-curvature displacement by correlating horizontal ink projections in
+ * vertical strips against the whole-page line profile. The low-resolution displacement
+ * field is smoothed before resampling so character strokes are not locally warped.
+ */
+export function dewarpCurvedTextRows(
+  gray: Uint8Array,
+  width: number,
+  height: number
+): CurvedPageDewarpResult {
+  const unchanged = (): CurvedPageDewarpResult => ({
+    gray: gray.slice(), offsetsByTile: [], tileWidth: 0, corrected: false, confidence: 0,
+  });
+  if (width < 320 || height < 240 || gray.length < width * height) return unchanged();
+
+  const tileWidth = Math.max(24, Math.round(width / 24));
+  const tileCount = Math.max(4, Math.ceil(width / tileWidth));
+  const profiles = Array.from({ length: tileCount }, () => new Float32Array(height));
+  const global = new Float32Array(height);
+  let sum = 0, count = 0;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < width * height; i += 4) {
+    hist[gray[i]] += 1;
+    sum += gray[i];
+    count += 1;
+  }
+  let cumulative = 0;
+  const target = Math.max(1, Math.floor(count * 0.5));
+  let median = 240;
+  for (let v = 0; v < 256; v += 1) {
+    cumulative += hist[v];
+    if (cumulative >= target) { median = v; break; }
+  }
+  const threshold = Math.max(55, Math.min(205, median - 42));
+  const xStep = width > 1800 ? 3 : 2;
+  const yStep = height > 2600 ? 3 : 2;
+  for (let x = 0; x < width; x += xStep) {
+    const tile = Math.min(tileCount - 1, Math.floor(x / tileWidth));
+    for (let y = 0; y < height; y += yStep) {
+      if (gray[y * width + x] < threshold) {
+        profiles[tile][y] += 1;
+        global[y] += 1;
+      }
+    }
+  }
+
+  const smoothProfile = (profile: Float32Array): Float32Array => {
+    const out = new Float32Array(height);
+    for (let y = 0; y < height; y += 1) {
+      let v = 0, n = 0;
+      for (let k = -2; k <= 2; k += 1) {
+        const yy = y + k;
+        if (yy < 0 || yy >= height) continue;
+        v += profile[yy];
+        n += 1;
+      }
+      out[y] = v / Math.max(1, n);
+    }
+    return out;
+  };
+  const globalSmooth = smoothProfile(global);
+  const maxShift = Math.max(6, Math.min(36, Math.round(height * 0.025)));
+  const offsets = new Array<number>(tileCount).fill(0);
+  const confidences: number[] = [];
+  for (let tile = 0; tile < tileCount; tile += 1) {
+    const local = smoothProfile(profiles[tile]);
+    let inkMass = 0;
+    let localEnergy = 0;
+    for (let y = Math.round(height * 0.08); y < Math.round(height * 0.92); y += 1) {
+      inkMass += local[y];
+      localEnergy += local[y] * local[y];
+    }
+    if (inkMass < 5 || localEnergy < 2) continue;
+
+    let bestShift = 0;
+    let bestCorrelation = -1;
+    let zeroCorrelation = 0;
+    for (let shift = -maxShift; shift <= maxShift; shift += 1) {
+      let cross = 0, localPower = 0, globalPower = 0;
+      const yStart = Math.max(Math.round(height * 0.08), maxShift);
+      const yEnd = Math.min(Math.round(height * 0.92), height - maxShift);
+      for (let y = yStart; y < yEnd; y += 2) {
+        const a = local[y];
+        const b = globalSmooth[y - shift];
+        cross += a * b;
+        localPower += a * a;
+        globalPower += b * b;
+      }
+      const correlation = cross / Math.max(1e-6, Math.sqrt(localPower * globalPower));
+      if (shift === 0) zeroCorrelation = correlation;
+      if (correlation > bestCorrelation + 1e-6 ||
+        (Math.abs(correlation - bestCorrelation) <= 1e-6 && Math.abs(shift) < Math.abs(bestShift))) {
+        bestCorrelation = correlation;
+        bestShift = shift;
+      }
+    }
+    if (bestShift !== 0 && bestCorrelation > Math.max(0.12, zeroCorrelation * 1.025)) {
+      offsets[tile] = bestShift;
+      confidences.push(bestCorrelation);
+    }
+  }
+
+  const active = offsets.filter((value) => value !== 0);
+  if (active.length < Math.max(3, Math.floor(tileCount * 0.35))) return unchanged();
+  const activeRange = Math.max(...active) - Math.min(...active);
+  if (activeRange < 4) return unchanged();
+
+  // Fill inactive strips from the nearest reliable estimate, then smooth the mesh.
+  for (let i = 0; i < tileCount; i += 1) {
+    if (offsets[i] !== 0) continue;
+    let nearest = -1;
+    for (let radius = 1; radius < tileCount && nearest < 0; radius += 1) {
+      if (i - radius >= 0 && offsets[i - radius] !== 0) nearest = i - radius;
+      else if (i + radius < tileCount && offsets[i + radius] !== 0) nearest = i + radius;
+    }
+    if (nearest >= 0) offsets[i] = offsets[nearest];
+  }
+  const smoothed = offsets.map((value, i) => {
+    const a = offsets[Math.max(0, i - 1)];
+    const b = offsets[Math.min(tileCount - 1, i + 1)];
+    return (a + value * 2 + b) / 4;
+  });
+  const meanShift = smoothed.reduce((a, b) => a + b, 0) / smoothed.length;
+  const centered = smoothed.map((value) => value - meanShift);
+  if (Math.max(...centered) - Math.min(...centered) < 3) return unchanged();
+
+  const out = new Uint8Array(width * height);
+  for (let x = 0; x < width; x += 1) {
+    const gx = Math.max(0, Math.min(tileCount - 1, x / tileWidth - 0.5));
+    const ix = Math.floor(gx);
+    const jx = Math.min(tileCount - 1, ix + 1);
+    const tx = gx - ix;
+    const shift = centered[ix] * (1 - tx) + centered[jx] * tx;
+    for (let y = 0; y < height; y += 1) {
+      const sy = y + shift;
+      if (sy < 0 || sy >= height - 1) {
+        out[y * width + x] = 255;
+        continue;
+      }
+      const y0 = Math.floor(sy), y1 = Math.min(height - 1, y0 + 1), fy = sy - y0;
+      const top = gray[y0 * width + x], bottom = gray[y1 * width + x];
+      out[y * width + x] = Math.round(top * (1 - fy) + bottom * fy);
+    }
+  }
+  return {
+    gray: out,
+    offsetsByTile: centered,
+    tileWidth,
+    corrected: true,
+    confidence: confidences.reduce((a, b) => a + b, 0) / Math.max(1, confidences.length),
+  };
+}
+
+/** Applies the estimated grayscale dewarp field to the aligned RGBA page image. */
+function dewarpRgbaRows(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  offsetsByTile: number[],
+  tileWidth: number,
+  fill = 250
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba.length);
+  const tileCount = offsetsByTile.length;
+  for (let x = 0; x < width; x += 1) {
+    const gx = Math.max(0, Math.min(tileCount - 1, x / tileWidth - 0.5));
+    const ix = Math.floor(gx), jx = Math.min(tileCount - 1, ix + 1), tx = gx - ix;
+    const shift = offsetsByTile[ix] * (1 - tx) + offsetsByTile[jx] * tx;
+    for (let y = 0; y < height; y += 1) {
+      const sy = y + shift;
+      const dst = (y * width + x) * 4;
+      if (sy < 0 || sy >= height - 1) {
+        out[dst] = fill; out[dst + 1] = fill; out[dst + 2] = fill; out[dst + 3] = 255;
+        continue;
+      }
+      const y0 = Math.floor(sy), y1 = Math.min(height - 1, y0 + 1), fy = sy - y0;
+      const a = (y0 * width + x) * 4, b = (y1 * width + x) * 4;
+      for (let c = 0; c < 4; c += 1) out[dst + c] = Math.round(rgba[a + c] * (1 - fy) + rgba[b + c] * fy);
+    }
+  }
+  return out;
+}
+
 export function selectPreprocessingStrategy(
   quality: ImageQualityAnalysis,
   override?: PreprocessingStrategy
@@ -2562,6 +2754,18 @@ export async function preprocessImageForOcr(input: {
       height = cropped.height;
       appliedSteps.push('document_boundary_crop');
     }
+  }
+
+  // Correct smooth vertical page curl from line-projection evidence; colour and OCR images share this frame.
+  const curveDewarp = dewarpCurvedTextRows(gray, width, height);
+  if (curveDewarp.corrected) {
+    gray = curveDewarp.gray;
+    if (orientedRgba) {
+      orientedRgba = dewarpRgbaRows(
+        orientedRgba, width, height, curveDewarp.offsetsByTile, curveDewarp.tileWidth
+      );
+    }
+    appliedSteps.push(`curved_text_row_dewarp_${curveDewarp.confidence.toFixed(2)}`);
   }
 
   const rectifiedWidth = width;
