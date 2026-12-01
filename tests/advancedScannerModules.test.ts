@@ -402,6 +402,19 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.equal(formulas[0].uncertain, false);
   });
 
+  test('3a0. Inline and display LaTeX retain their original math layout mode', async () => {
+    const formulas = await extractMathFormulasAdvanced({
+      text: 'Inline: $x^2$\nDisplay: $x^2 + y^2$',
+      pageNumber: 8,
+    });
+    const inline = formulas.find((formula) => formula.rawText === 'x^2');
+    const display = formulas.find((formula) => formula.rawText === 'x^2 + y^2');
+    assert.ok(inline);
+    assert.ok(display);
+    assert.equal(inline.displayMode, false);
+    assert.equal(display.displayMode, true);
+  });
+
   test('3a1b. Undecodable detected formulas remain positioned red-box candidates', async () => {
     let cropCalls = 0;
     const adapter = {
