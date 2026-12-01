@@ -87,6 +87,22 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
           <img src={asset.dataUrl || asset.originalCropDataUrl} alt={asset.caption || 'Document illustration'} className="max-h-[520px] max-w-full object-contain" />
         </figure>
       ))}
+      {!hasStructuredBlocks && page.tables?.map(table => (
+        <div key={table.id} className="my-4 overflow-x-auto">
+          <table className="w-full border-collapse text-sm text-black">
+            <tbody>
+              {[[...(table.headers || [])], ...(table.rows || [])].map((row, ri) => (
+                <tr key={ri}>
+                  {row.map((cell, ci) => (
+                    <td key={ci} contentEditable={editing} suppressContentEditableWarning
+                      className="border border-neutral-700 px-2 py-1 align-top">{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
       {!hasStructuredBlocks && page.formulas?.map(formula => (
         <div key={formula.id} className="my-3 overflow-x-auto text-center">
           {formula.latex ? <KatexFormula latex={formula.latex} displayMode={formula.displayMode} /> : formula.rawText}
