@@ -1510,6 +1510,12 @@ describe('Document Intelligence, Security, Verification & Academic AI Suite', ()
             },
             {
               type: 'isolated',
+              latex: '',
+              confidence: 0,
+              bbox: { x: 450, y: 80, width: 30, height: 15 },
+            },
+            {
+              type: 'isolated',
               latex: 'invalid',
               bbox: { x: 0, y: 0, width: -1, height: 10 },
             },
@@ -1527,9 +1533,11 @@ describe('Document Intelligence, Security, Verification & Academic AI Suite', ()
     assert.equal(detectUrl, 'https://formula-service.example/detect');
     assert.equal(detectAuthorization, 'Bearer pqguide-test-secret');
     assert.equal(detectFileName, 'page.png');
-    assert.equal(detected.body.formulas?.length, 2);
+    assert.equal(detected.body.formulas?.length, 3);
     assert.equal(detected.body.formulas?.[0].type, 'isolated');
     assert.equal(detected.body.formulas?.[1].type, 'embedding');
+    assert.equal(detected.body.formulas?.[2].latex, '');
+    assert.equal(detected.body.formulas?.[2].confidence, 0);
     assert.deepEqual(detected.body.formulas?.[0].bbox, {
       x: 100, y: 80, width: 200, height: 60,
     });
