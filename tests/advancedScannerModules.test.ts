@@ -498,7 +498,7 @@ describe('Advanced Academic Document Scanning Modules', () => {
       pageNumber: 1,
       lineBoxes: lines,
       wordBoxes: lines.flatMap((line) =>
-        line.text.split(/\\s+/).map((word, index) => ({
+        line.text.split(/\s+/).map((word, index) => ({
           text: word,
           x0: line.x0 + index * 24,
           y0: line.y0,
