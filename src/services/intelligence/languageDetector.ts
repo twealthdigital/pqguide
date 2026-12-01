@@ -116,7 +116,7 @@ export function selectTesseractLanguageParam(
   const normalized = normalizeNigerianDiacriticsNfc(hintText);
   const yorubaHits =
     (normalized.match(/[ẹọṣńǹẸỌṢŃǸ]/g) || []).length +
-    (normalized.match(/\b(yorùbá|ìbéèrè|ìdáhùn|àpẹẹrẹ|ẹ̀kọ́|ọ̀rọ̀)\b/gi) || []).length;
+    (normalized.match(/\b(yorùbá|yoruba|ìbéèrè|ìdáhùn|àpẹẹrẹ|ẹ̀kọ́|ọ̀rọ̀|àwọn)\b/gi) || []).length;
   if (yorubaHits >= 2 && installedOcrModels.includes('yor')) {
     return 'yor';
   }
@@ -138,7 +138,7 @@ export function analyzeDocumentLanguages(
 
   const yorubaDiacritics =
     (sample.match(/[ẹọṣńǹẸỌṢŃǸ]/g) || []).length +
-    (sample.match(/\b(yorùbá|ìbéèrè|ìdáhùn|àpẹẹrẹ|ẹ̀kọ́|ọ̀rọ̀|àwọn|nínú)\b/gi) || []).length;
+    (sample.match(/\b(yorùbá|yoruba|ìbéèrè|ìdáhùn|àpẹẹrẹ|ẹ̀kọ́|ọ̀rọ̀|àwọn|nínú)\b/gi) || []).length;
   const igboDiacritics =
     (sample.match(/[ịụṅỊỤṄ]/g) || []).length +
     (sample.match(/\b(ajụjụ|azịza|kọwaa|mahadum|akwụkwọ|ọnụọgụgụ)\b/gi) || []).length;
