@@ -414,7 +414,7 @@ export const DocumentReviewTab: React.FC<DocumentReviewTabProps> = ({
                   <EditableDocumentCanvas page={{
                     pageNumber: 1,
                     text: selectedDoc.extractedText || '',
-                    wordCount: (selectedDoc.extractedText || '').split(/\\s+/).filter(Boolean).length,
+                    wordCount: (selectedDoc.extractedText || '').split(/\s+/).filter(Boolean).length,
                     ocrApplied: false,
                     ocrConfidence: selectedDoc.averageOcrConfidence,
                     diagrams: selectedDoc.diagrams,
