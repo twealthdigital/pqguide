@@ -489,7 +489,7 @@ export async function extractMathFormulasAdvanced(
 
     // Extract clean equation segment if line begins with "Q1. Solve:" or "(a) Find x if ..."
     const cleanExpr = line
-      .replace(/^(?:\(?\d+[.)]?|\([a-z]\)|solve|evaluate|simplify|integrate|differentiate|find|prove\s+that)\s*[:\-]?\s*/i, '')
+      .replace(/^(?:\(?\d+[.)]?(?!\s*\/)|\([a-z]\)|solve|evaluate|simplify|integrate|differentiate|find|prove\s+that)\s*[:\-]?\s*/i, '')
       .trim();
 
     if (cleanExpr.length < 3 || !/[0-9A-Za-zα-ωΑ-Ω]/.test(cleanExpr)) continue;
