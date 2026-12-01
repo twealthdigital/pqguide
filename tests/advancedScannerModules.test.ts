@@ -402,6 +402,42 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.equal(formulas[0].uncertain, false);
   });
 
+  test('3a1b. Undecodable detected formulas remain positioned red-box candidates', async () => {
+    let cropCalls = 0;
+    const adapter = {
+      name: 'pix2text-empty-test',
+      async recognizeFormulaRegion() {
+        cropCalls += 1;
+        return { latex: '', confidence: 0, uncertain: true };
+      },
+      async detectFormulaRegions() {
+        return [{
+          latex: '',
+          confidence: 0,
+          type: 'isolated' as const,
+          bbox: { x: 30, y: 15, width: 40, height: 12 },
+        }];
+      },
+    };
+    const formulas = await extractMathFormulasAdvanced({
+      text: '',
+      pageNumber: 6,
+      adapter,
+      pageImage: {
+        gray: new Uint8Array(120 * 60).fill(255),
+        width: 120,
+        height: 60,
+        coordinateWidth: 120,
+        coordinateHeight: 60,
+      },
+    });
+    assert.equal(cropCalls, 1);
+    assert.equal(formulas.length, 1);
+    assert.equal(formulas[0].latex, '');
+    assert.equal(formulas[0].uncertain, true);
+    assert.deepEqual(formulas[0].bbox, { x: 30, y: 15, width: 40, height: 12 });
+  });
+
   test('3a2. Formula boxes can be rebuilt from word coordinates when line boxes are missing', async () => {
     const formulas = await extractMathFormulasAdvanced({
       text: 'Solve x = 2',
