@@ -51,8 +51,7 @@ import {
 } from '../services/intelligence/ocrRouter';
 import {
   AcademicBlocksRenderer,
-  ReconstructedDocumentRenderer,
-  ScannedPageSideBySide,
+  ReconstructedPageFlow,
   SuperAdminIntelligenceSuite,
 } from '../components/academic/AcademicContentRenderer';
 import {
@@ -238,11 +237,11 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     publishOptionsRef.current = publishOptions;
   }, [publishOptions]);
 
-  const [ocrEngineMode, setOcrEngineMode] = useState<OcrEngineMode>('tesseract');
-  const [localOnlyOcr, setLocalOnlyOcr] = useState(true);
+  const [ocrEngineMode, setOcrEngineMode] = useState<OcrEngineMode>('auto');
+  const [localOnlyOcr, setLocalOnlyOcr] = useState(false);
   const [ocrCaps, setOcrCaps] = useState<ClientOcrCapabilities | null>(null);
-  const ocrEngineModeRef = useRef<OcrEngineMode>('tesseract');
-  const localOnlyOcrRef = useRef(true);
+  const ocrEngineModeRef = useRef<OcrEngineMode>('auto');
+  const localOnlyOcrRef = useRef(false);
   const ocrCapsRef = useRef<ClientOcrCapabilities | null>(null);
   const pendingJobsRef = useRef<Array<{ id: string; input: ScanInputFile; replaceDocId?: string }>>([]);
   const queueRunningRef = useRef(false);
@@ -344,7 +343,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         docId: id,
         signal: controller.signal,
         engineMode: ocrEngineModeRef.current,
-        visionFallback: localOnlyOcrRef.current ? 'off' : resolvedCaps?.vision?.available ? 'auto' : 'off',
+        visionFallback: localOnlyOcrRef.current ? 'off' : 'auto',
         onProgress,
       });
 
@@ -905,12 +904,12 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
             <div>
               <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1B20]">Scanner Workbench</h3>
               <p className="mt-1 text-xs text-[#505460] max-w-2xl">
-                Run the updated local OCR pipeline directly from this dashboard. Local Tesseract is selected by default so you can test the code upgrades without a remote Vision service.
+                Automatically select the strongest available OCR and layout engine, then use secondary recognition when needed. This prioritizes complete editable text over preserving the uploaded image.
               </p>
             </div>
           </div>
           <span className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1 text-[10px] font-bold text-[#15803D]">
-            Local OCR enabled
+            Automatic recognition enabled
           </span>
         </div>
 
@@ -919,7 +918,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { value: 'tesseract', label: 'Local Tesseract · Updated' },
+                { value: 'tesseract', label: 'Local Tesseract fallback' },
                 { value: 'auto', label: ocrCaps?.surya?.available ? 'Auto · Surya + Local' : 'Auto · Smart' },
                 { value: 'surya', label: 'Surya OCR' },
                 { value: 'hybrid', label: 'Hybrid Verify' },
@@ -947,8 +946,8 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
             <p className="text-xs font-bold text-[#1A1B20]">Local-only test mode</p>
             <p className="text-[11px] text-[#686C78]">
               {localOnlyOcr
-                ? 'Remote Vision fallback is OFF. Results come from the local scanner pipeline.'
-                : 'Vision fallback may be used when the server reports it is available.'}
+                ? 'Remote Vision fallback is OFF. Recognition uses available local engines only.'
+                : 'Vision fallback is enabled when the server provides it.'}
             </p>
           </div>
           <button
@@ -977,7 +976,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
           <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
             <p className="font-semibold text-[#686C78]">Vision fallback</p>
             <p className={`mt-1 font-bold ${localOnlyOcr ? 'text-[#15803D]' : ocrCaps?.vision?.available ? 'text-[#15803D]' : 'text-[#92400E]'}`}>
-              {localOnlyOcr ? 'Disabled for this test' : ocrCaps?.vision?.available ? 'Connected' : 'Not connected'}
+              {localOnlyOcr ? 'Disabled by local-only mode' : ocrCaps?.vision?.available ? 'Connected' : 'Not connected'}
             </p>
           </div>
         </div>
@@ -1531,48 +1530,37 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                   />
                 )}
                 {previewRecord.pages.length > 0 ? (
-                  <div className="space-y-3">
+                  <div className="space-y-6">
                     {previewRecord.pages.map((pg) => (
-                      <ScannedPageSideBySide
+                      <section
                         key={pg.pageNumber}
-                        page={pg}
-                        fallbackImageUrl={previewRecord.optimizedPreviewUrl}
-                        showTechnical
-                        totalPages={previewRecord.pages.length}
-                        onOpenOriginalFile={() =>
-                          void downloadOriginalDocumentFile({
-                            originalFileRefKey: previewRecord.originalFileRef?.key,
-                            originalFileName: previewRecord.originalFileName,
-                            mimeType: previewRecord.mimeType,
-                            fallbackPreviewUrl: sanitizeSafeUrl(
-                              pg.renderedPreviewUrl ?? previewRecord.optimizedPreviewUrl
-                            ),
-                          })
-                        }
-                      />
+                        className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
+                        style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+                      >
+                        <ReconstructedPageFlow
+                          page={pg}
+                          variant="student"
+                          showPageHeaderFooter
+                        />
+                      </section>
                     ))}
                   </div>
                 ) : (
-                  previewRecord.extractedText && (
-                    <div className="rounded-2xl border border-[#1A1B20]/10 bg-white p-4">
-                      <ReconstructedDocumentRenderer
-                        variant="admin"
-                        pages={[
-                          {
-                            pageNumber: 1,
-                            text: previewRecord.extractedText,
-                            wordCount: previewRecord.extractedText.split(/\s+/).filter(Boolean).length,
-                            ocrApplied: false,
-                            ocrConfidence: null,
-                            diagrams: previewRecord.diagrams,
-                            tables: previewRecord.tables,
-                            formulas: previewRecord.formulas,
-                            warnings: [],
-                          },
-                        ]}
-                      />
-                    </div>
-                  )
+                  <section
+                    className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
+                    style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+                  >
+                    <ReconstructedPageFlow
+                      page={{
+                        pageNumber: 1,
+                        text: previewRecord.extractedText,
+                        wordCount: previewRecord.extractedText.split(/\\s+/).filter(Boolean).length,
+                        ocrApplied: false,
+                        ocrConfidence: null,
+                      }}
+                      variant="student"
+                    />
+                  </section>
                 )}
 
                 {isSuperAdmin && (
