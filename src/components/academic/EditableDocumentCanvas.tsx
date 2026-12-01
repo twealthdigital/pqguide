@@ -1,101 +1,168 @@
 import React, { useMemo, useState } from 'react';
 import type { ExtractedPageContent, ReconstructedBlock } from '../../core/types';
 import { KatexFormula } from './AcademicContentRenderer';
+import { planPageFlow, type FlowBand, type FlowItem, type FlowRow } from '../../services/intelligence/pageFlowLayout';
 
 /**
- * Editable reconstruction on a real portrait document canvas.
- * OCR coordinates are mapped back into page space so columns, headers,
- * tables and question positions stay aligned instead of flowing across
- * the available browser width.
+ * Editable reconstruction of a scanned page.
+ *
+ * OCR coordinates are used to decide WHERE things go (header, full-width table,
+ * left / right column, side-by-side items, indents, vertical gaps) but nothing is
+ * absolutely positioned. Every block takes its own space in normal document flow,
+ * so text can never be drawn on top of other text, tables or formulas.
  */
 export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = ({ page }) => {
   const [editing, setEditing] = useState(false);
-  const blocks = useMemo(
-    () => [...(page.blocks || [])].sort((a, b) => (a.readingOrder ?? 0) - (b.readingOrder ?? 0)),
-    [page.blocks],
-  );
+  const plan = useMemo(() => planPageFlow(page), [page]);
 
-  const pageWidth = Math.max(1, page.pageWidth || page.sourcePageWidth || 794);
-  const pageHeight = Math.max(1, page.pageHeight || page.sourcePageHeight || Math.round(pageWidth * 1.4142));
-  const hasPositionedBlocks = blocks.some(block => Boolean(block.bbox));
+  const { pageWidth, pageHeight } = plan;
   const scale = 794 / pageWidth;
+  const contentW = Math.max(1, plan.contentX1 - plan.contentX0);
 
-  const positionStyle = (block: ReconstructedBlock): React.CSSProperties => {
-    const box = block.bbox;
-    if (!box) return {};
-    return {
-      position: 'absolute',
-      left: `${(box.x / pageWidth) * 100}%`,
-      top: `${(box.y / pageHeight) * 100}%`,
-      width: `${Math.min(100, (box.width / pageWidth) * 100)}%`,
-      minHeight: `${(box.height / pageHeight) * 100}%`,
-      margin: 0,
-      fontSize: block.fontSizeEstimate ? Math.max(6, Math.min(24, block.fontSizeEstimate * scale)) : undefined,
-    };
+  const padLeft = Math.min(10, Math.max(3, (plan.contentX0 / pageWidth) * 100));
+  const padRight = Math.min(10, Math.max(3, ((pageWidth - plan.contentX1) / pageWidth) * 100));
+  const padTop = Math.min(8, Math.max(3, ((plan.bands[0]?.y0 ?? 0) / pageHeight) * 100));
+
+  const fontFor = (block: ReconstructedBlock, heightPx?: number): number => {
+    const estimate = block.fontSizeEstimate ? block.fontSizeEstimate * scale : 12.5;
+    const max = block.kind === 'heading' ? 24 : 18;
+    let size = Math.max(10, Math.min(max, estimate));
+    // A single line can never be taller than its own box.
+    if (heightPx && block.kind !== 'heading' && (block.text || '').length < 60 && size > heightPx * 0.9) {
+      size = Math.max(10, heightPx * 0.9);
+    }
+    return size;
   };
 
-  const renderBlock = (block: ReconstructedBlock) => {
-    const positioned = Boolean(block.bbox);
-    const style: React.CSSProperties = {
-      ...(positioned ? positionStyle(block) : {}),
-      textAlign: block.alignment || 'left',
-      lineHeight: block.lineSpacingPx
-        ? Math.max(1.3, Math.min(1.65, block.lineSpacingPx / Math.max(10, block.fontSizeEstimate || 12) * 1.18))
-        : 1.4,
-      paddingTop: '2px',
-      paddingBottom: '3px',
-      maxWidth: '100%',
-      minWidth: 0,
-      fontSize: !positioned && block.fontSizeEstimate ? Math.max(8, Math.min(24, block.fontSizeEstimate * scale)) : undefined,
+  const renderContent = (block: ReconstructedBlock, item: FlowItem, align: 'left' | 'center' | 'right') => {
+    const heightPx = item.height * scale;
+    const textStyle: React.CSSProperties = {
+      margin: 0,
+      padding: '1px 0',
+      textAlign: align,
+      fontSize: fontFor(block, heightPx),
+      lineHeight: 1.4,
       fontWeight: block.bold || block.kind === 'heading' ? 700 : 400,
       fontStyle: block.italic ? 'italic' : 'normal',
       textDecoration: block.underline ? 'underline' : 'none',
       color: block.textColor || '#171717',
       whiteSpace: 'pre-wrap',
-      overflowWrap: 'anywhere',
+      overflowWrap: 'break-word',
+      wordBreak: 'normal',
+      minWidth: 0,
     };
-    const commonClass = positioned ? 'absolute' : 'relative';
 
     if (block.kind === 'formula') {
       const latex = block.latex || block.text || '';
-      return <div key={block.id} className={`${commonClass} max-w-full overflow-hidden text-center text-black`} style={style}>
-        {latex ? <KatexFormula latex={latex} displayMode={block.displayMode !== false} /> : null}
-      </div>;
+      return latex ? <div style={{ ...textStyle, overflowX: 'auto', overflowY: 'hidden' }} className="text-black">
+        <KatexFormula latex={latex} displayMode={block.displayMode !== false && item.width > contentW * 0.3} />
+      </div> : null;
     }
+
     if (block.kind === 'diagram' || block.kind === 'logo') {
       const asset = block.diagram;
       const src = asset?.dataUrl || asset?.originalCropDataUrl || block.originalCropDataUrl;
-      return src ? <figure key={block.id} className={`${commonClass} m-0 flex justify-center`} style={style}>
-        <img src={src} alt={asset?.caption || block.label || 'Document illustration'} className="h-full max-h-full max-w-full object-contain" />
-      </figure> : block.text ? <p key={block.id} className={commonClass} style={style}>{block.text}</p> : null;
+      if (src) {
+        return <figure className="m-0 flex justify-center" style={{ height: Math.max(24, heightPx), maxHeight: 520 }}>
+          <img src={src} alt={asset?.caption || block.label || 'Document illustration'}
+            className="h-full max-w-full object-contain" />
+        </figure>;
+      }
+      return block.text ? <p style={textStyle}>{block.text}</p> : null;
     }
+
     if (block.kind === 'table' && block.table) {
       const table = block.table;
-      return <div key={block.id} className={`${commonClass} max-w-full overflow-hidden`} style={style}>
-        <table className="h-full w-full max-w-full table-fixed border-collapse text-[0.78em] leading-relaxed text-black">
-          <tbody>
-            {[[...(table.headers || [])], ...(table.rows || [])].map((row, ri) => <tr key={ri}>
-              {row.map((cell, ci) => <td key={ci} contentEditable={editing} suppressContentEditableWarning
-                className="border border-neutral-700 px-1 py-0.5 align-top">{cell}</td>)}
-            </tr>)}
-          </tbody>
-        </table>
-      </div>;
+      const header = table.headers?.length ? [table.headers] : [];
+      return <table className="w-full border-collapse text-black"
+        style={{ fontSize: Math.max(10, Math.min(13, fontFor(block) * 0.92)), tableLayout: 'auto' }}>
+        <tbody>
+          {[...header, ...(table.rows || [])].map((row, ri) => <tr key={ri}>
+            {row.map((cell, ci) => <td key={ci} contentEditable={editing} suppressContentEditableWarning
+              className="border border-neutral-700 px-1.5 py-1 align-top"
+              style={{ overflowWrap: 'break-word', whiteSpace: 'pre-wrap' }}>{cell}</td>)}
+          </tr>)}
+        </tbody>
+      </table>;
     }
 
     const text = block.text || block.label || '';
     if (!text.trim()) return null;
     const Tag = block.kind === 'heading' ? (block.headingLevel === 1 ? 'h1' : block.headingLevel === 3 ? 'h3' : 'h2') : 'p';
-    return <Tag key={block.id} contentEditable={editing} suppressContentEditableWarning
-      spellCheck={false} style={style} className={`${commonClass} ${positioned ? '' : 'my-1'}`}>
+    return <Tag contentEditable={editing} suppressContentEditableWarning spellCheck={false} style={textStyle}>
       {block.spans?.length ? block.spans.map((span, index) => <span key={index}
         style={{ fontWeight: span.bold ? 700 : undefined, fontStyle: span.italic ? 'italic' : undefined, textDecoration: span.underline ? 'underline' : undefined }}>{span.text}</span>) : text}
     </Tag>;
   };
 
-  const fallbackContent = !blocks.length ? (
+  /** Horizontal placement of a single item inside its container span. */
+  const renderItem = (item: FlowItem, span: { x0: number; x1: number }, solo: boolean) => {
+    const { block } = item;
+    const spanW = Math.max(1, span.x1 - span.x0);
+    const frac = Math.min(1, item.width / spanW);
+    const leftFrac = Math.min(0.4, Math.max(0, (item.x - span.x0) / spanW));
+    const centreOffset = Math.abs((item.x + item.width / 2) - (span.x0 + span.x1) / 2) / spanW;
+    const centred = block.alignment === 'center' || (frac < 0.85 && centreOffset < 0.04 && block.alignment !== 'left');
+    const align: 'left' | 'center' | 'right' = centred ? 'center' : block.alignment === 'right' ? 'right' : 'left';
+    const wide = block.kind === 'table' || block.kind === 'diagram' || block.kind === 'logo';
+
+    const style: React.CSSProperties = { minWidth: 0 };
+    if (solo) {
+      if (centred) {
+        style.width = `${Math.min(100, (wide ? frac : Math.max(frac, 0.3)) * 100 + 2)}%`;
+        style.marginLeft = 'auto';
+        style.marginRight = 'auto';
+      } else if (align === 'right') {
+        style.width = `${Math.min(100, frac * 100 + 4)}%`;
+        style.marginLeft = 'auto';
+      } else {
+        const indent = leftFrac > 0.02 ? leftFrac : 0;
+        style.marginLeft = `${indent * 100}%`;
+        style.width = wide ? `${Math.min(100 - indent * 100, frac * 100 + 1)}%` : `${100 - indent * 100}%`;
+        if (!wide && frac < 0.9) style.maxWidth = `${Math.min(100 - indent * 100, frac * 100 * 1.15 + 3)}%`;
+      }
+    }
+    return <div key={block.id} style={style}>{renderContent(block, item, align)}</div>;
+  };
+
+  const rowMargin = (row: FlowRow, first: boolean) =>
+    first ? 0 : Math.max(3, Math.min(34, row.gapBefore * scale));
+
+  const renderRow = (row: FlowRow, span: { x0: number; x1: number }, index: number) => {
+    const marginTop = rowMargin(row, index === 0);
+    if (row.items.length === 1) {
+      return <div key={row.items[0].block.id} style={{ marginTop }}>{renderItem(row.items[0], span, true)}</div>;
+    }
+    const spanW = Math.max(1, span.x1 - span.x0);
+    const lead = Math.min(0.4, Math.max(0, (row.x0 - span.x0) / spanW));
+    return <div key={row.items.map(i => i.block.id).join('|')} className="flex items-start"
+      style={{ marginTop, paddingLeft: `${lead * 100}%`, columnGap: '2%' }}>
+      {row.items.map(item => <div key={item.block.id} style={{ flex: `${Math.max(1, item.width)} 1 0`, minWidth: 0 }}>
+        {renderItem(item, { x0: item.x, x1: item.x + item.width }, false)}
+      </div>)}
+    </div>;
+  };
+
+  const renderBand = (band: FlowBand, index: number) => {
+    const marginTop = index === 0 ? 0 : Math.max(6, Math.min(40, band.gapBefore * scale));
+    if (band.kind === 'full') {
+      const span = { x0: band.contentX0, x1: band.contentX1 };
+      return <div key={`band-${index}`} style={{ marginTop }}>
+        {band.rows.map((row, ri) => renderRow(row, span, ri))}
+      </div>;
+    }
+    return <div key={`band-${index}`} className="grid items-start"
+      style={{ marginTop, gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', columnGap: '4%' }}>
+      <div className="min-w-0">{band.left.map((row, ri) => renderRow(row, band.leftSpan, ri))}</div>
+      <div className="min-w-0">{band.right.map((row, ri) => renderRow(row, band.rightSpan, ri))}</div>
+    </div>;
+  };
+
+  const hasFlow = plan.bands.length > 0 || plan.unpositioned.length > 0;
+
+  const fallbackContent = !hasFlow ? (
     <div contentEditable={editing} suppressContentEditableWarning spellCheck={false}
-      className="whitespace-pre-wrap break-words text-[10px] leading-[1.3]">
+      className="whitespace-pre-wrap break-words text-[11px] leading-[1.4]">
       {page.text || ''}
     </div>
   ) : null;
@@ -108,20 +175,24 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
       </button>
     </div>
     <div className="mx-auto w-full max-w-[794px]">
+      {/* No overflow clipping and aspect-ratio acts as a minimum height, so a long page grows instead of overlapping. */}
       <article
-        className="relative w-full overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-neutral-200"
-        style={{ aspectRatio: `${pageWidth} / ${pageHeight}`, fontFamily: 'Arial, Helvetica, sans-serif' }}
+        className="relative w-full bg-white text-neutral-900 shadow-sm ring-1 ring-neutral-200"
+        style={{
+          aspectRatio: `${pageWidth} / ${pageHeight}`,
+          fontFamily: 'Arial, Helvetica, sans-serif',
+          boxSizing: 'border-box',
+          padding: `${padTop}% ${padRight}% 5% ${padLeft}%`,
+        }}
       >
-        {blocks.length ? (
-          hasPositionedBlocks ? blocks.map(renderBlock) : (
-            <div className="absolute inset-[5%]">
-              <div className={page.columnCount && page.columnCount > 1 ? 'grid h-full grid-cols-2 gap-[5%]' : 'block'}>
-                {blocks.map(block => <div key={block.id} className="min-w-0">{renderBlock(block)}</div>)}
-              </div>
-            </div>
-          )
-        ) : fallbackContent}
-        {!blocks.length && page.diagrams?.filter(asset => asset.dataUrl || asset.originalCropDataUrl).map(asset => (
+        {plan.bands.map(renderBand)}
+        {plan.unpositioned.length > 0 && <div style={{ marginTop: 8 }}>
+          {plan.unpositioned.map(block => <div key={block.id} className="my-1">
+            {renderContent(block, { block, x: 0, y: 0, width: contentW, height: 0 }, block.alignment || 'left')}
+          </div>)}
+        </div>}
+        {fallbackContent}
+        {!plan.bands.length && !plan.unpositioned.length && page.diagrams?.filter(asset => asset.dataUrl || asset.originalCropDataUrl).map(asset => (
           <figure key={asset.id} className="my-3 flex justify-center">
             <img src={asset.dataUrl || asset.originalCropDataUrl} alt={asset.caption || 'Document illustration'} className="max-h-[35%] max-w-full object-contain" />
           </figure>
