@@ -626,19 +626,35 @@ export async function extractMathFormulasAdvanced(
       for (const m of latexDelimMatches) {
         const inner = m.replace(/^\$\$?|\$\$?$/g, '').trim();
         if (!inner) continue;
-        const key = inner.replace(/\s+/g, '');
+        const bbox = findFormulaBbox(inner);
+        const adapted = await recognizeFormula(inner, bbox);
+        const hasUnreadableSymbol = /[?□]/.test(inner);
+        const latex = adapted?.latex || inner;
+        const confidence = adapted?.latex
+          ? adapted.confidence
+          : hasUnreadableSymbol
+            ? 0.52
+            : 0.96;
+        const uncertain = adapted?.latex
+          ? Boolean(adapted.uncertain)
+          : hasUnreadableSymbol;
+        const key = latex.replace(/\s+/g, '');
         if (seen.has(key)) continue;
         seen.add(key);
         results.push({
           id: `p${pageNumber}-tex-${seq++}`,
           pageNumber,
-          rawText: m,
-          latex: inner,
-          displayMode: m.startsWith('$$'),
-          kind: classifyMathKind(inner, inner),
-          uncertain: false,
-          sourceMethod: 'text_regex',
-          confidence: 0.96,
+          rawText: inner,
+          latex,
+          displayMode: m.startsWith('$'),
+          kind: classifyMathKind(inner, latex),
+          uncertain,
+          uncertaintyReason: hasUnreadableSymbol && !adapted?.latex
+            ? 'Delimited formula contains an unreadable OCR symbol.'
+            : undefined,
+          sourceMethod: adapted?.latex ? 'math_adapter' : 'text_regex',
+          confidence: Number(confidence.toFixed(2)),
+          bbox,
         });
       }
       continue;
