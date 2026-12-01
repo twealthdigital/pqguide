@@ -1,4 +1,5 @@
 import type { ExtractedFormula, MathExpressionKind } from '../../core/types';
+import { encodeGrayToPngDataUrl } from './imagePreprocessor';
 import type { OcrLineBox, OcrWordBox } from './ocrEngine';
 
 export interface MathOcrAdapter {
@@ -17,6 +18,13 @@ export interface MathExtractionInput {
   wordBoxes?: OcrWordBox[];
   lineBoxes?: OcrLineBox[];
   adapter?: MathOcrAdapter;
+  pageImage?: {
+    gray: Uint8Array;
+    width: number;
+    height: number;
+    coordinateWidth: number;
+    coordinateHeight: number;
+  };
 }
 
 const GREEK_TO_LATEX: Array<[RegExp, string]> = [
@@ -434,12 +442,91 @@ function extract2DMathFromWordBoxes(
   return formulas;
 }
 
+export function createPix2TextMathAdapter(): MathOcrAdapter {
+  return {
+    name: 'pix2text',
+    async recognizeFormulaRegion(input) {
+      if (!input.gray || !input.width || !input.height || typeof fetch !== 'function') {
+        return { latex: '', confidence: 0, uncertain: true };
+      }
+      try {
+        const encoded = await encodeGrayToPngDataUrl(input.gray, input.width, input.height);
+        const response = await fetch('/api/documents/pix2text-formula', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ base64Data: encoded.dataUrl }),
+        });
+        if (!response.ok) return { latex: '', confidence: 0, uncertain: true };
+        const payload = (await response.json()) as {
+          ok?: boolean;
+          latex?: string;
+          confidence?: number;
+        };
+        if (!payload.ok || !payload.latex?.trim()) {
+          return { latex: '', confidence: 0, uncertain: true };
+        }
+        const confidence = typeof payload.confidence === 'number'
+          ? Math.max(0, Math.min(1, payload.confidence))
+          : 0;
+        return {
+          latex: payload.latex.trim(),
+          confidence,
+          uncertain: confidence < 0.68,
+        };
+      } catch {
+        return { latex: '', confidence: 0, uncertain: true };
+      }
+    },
+  };
+}
+
 export async function extractMathFormulasAdvanced(
   input: MathExtractionInput
 ): Promise<ExtractedFormula[]> {
-  const { text, pageNumber, wordBoxes, lineBoxes, adapter } = input;
+  const { text, pageNumber, wordBoxes, lineBoxes, adapter, pageImage } = input;
   const results: ExtractedFormula[] = [];
   const seen = new Set<string>();
+
+  const cropFormulaRegion = (bbox?: { x: number; y: number; width: number; height: number }) => {
+    if (!bbox || !pageImage?.gray?.length || pageImage.gray.length !== pageImage.width * pageImage.height) {
+      return undefined;
+    }
+    const scaleX = pageImage.width / Math.max(1, pageImage.coordinateWidth);
+    const scaleY = pageImage.height / Math.max(1, pageImage.coordinateHeight);
+    const padX = Math.max(3, Math.round(bbox.height * scaleX * 0.18));
+    const padY = Math.max(3, Math.round(bbox.height * scaleY * 0.3));
+    const x0 = Math.max(0, Math.floor(bbox.x * scaleX) - padX);
+    const y0 = Math.max(0, Math.floor(bbox.y * scaleY) - padY);
+    const x1 = Math.min(pageImage.width, Math.ceil((bbox.x + bbox.width) * scaleX) + padX);
+    const y1 = Math.min(pageImage.height, Math.ceil((bbox.y + bbox.height) * scaleY) + padY);
+    const width = x1 - x0;
+    const height = y1 - y0;
+    if (width < 8 || height < 8) return undefined;
+    const gray = new Uint8Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      const sourceOffset = (y0 + y) * pageImage.width + x0;
+      gray.set(pageImage.gray.subarray(sourceOffset, sourceOffset + width), y * width);
+    }
+    return { gray, width, height };
+  };
+
+  const recognizeFormula = async (
+    rawText: string,
+    bbox?: { x: number; y: number; width: number; height: number }
+  ) => {
+    if (!adapter) return undefined;
+    const crop = cropFormulaRegion(bbox);
+    try {
+      return await adapter.recognizeFormulaRegion({
+        rawText,
+        gray: crop?.gray,
+        width: crop?.width,
+        height: crop?.height,
+      });
+    } catch {
+      return undefined;
+    }
+  };
 
   const findFormulaBbox = (needleRaw: string): { x: number; y: number; width: number; height: number } | undefined => {
     const normNeedle = needleRaw.replace(/\s+/g, '').toLowerCase();
@@ -460,10 +547,20 @@ export async function extractMathFormulasAdvanced(
   if (wordBoxes && wordBoxes.length > 0) {
     const twoD = extract2DMathFromWordBoxes(wordBoxes, pageNumber);
     for (const f of twoD) {
-      const key = f.latex.replace(/\s+/g, '');
+      const adapted = await recognizeFormula(f.rawText || f.latex, f.bbox);
+      const selected = adapted?.latex
+        ? {
+            ...f,
+            latex: adapted.latex,
+            confidence: adapted.confidence,
+            uncertain: Boolean(adapted.uncertain),
+            sourceMethod: 'math_adapter' as const,
+          }
+        : f;
+      const key = selected.latex.replace(/\s+/g, '');
       if (!seen.has(key)) {
         seen.add(key);
-        results.push(f);
+        results.push(selected);
       }
     }
   }
@@ -534,9 +631,10 @@ export async function extractMathFormulasAdvanced(
     let uncertain = false;
     let uncertaintyReason: string | undefined;
 
+    const formulaBbox = findFormulaBbox(cleanExpr);
     if (adapter) {
-      const adapted = await adapter.recognizeFormulaRegion({ rawText: cleanExpr });
-      if (adapted.latex) {
+      const adapted = await recognizeFormula(cleanExpr, formulaBbox);
+      if (adapted?.latex) {
         latex = adapted.latex;
         confidence = adapted.confidence;
         uncertain = Boolean(adapted.uncertain);
@@ -574,7 +672,7 @@ export async function extractMathFormulasAdvanced(
       uncertaintyReason,
       sourceMethod,
       confidence: Number(confidence.toFixed(2)),
-      bbox: findFormulaBbox(cleanExpr),
+      bbox: formulaBbox,
     });
   }
 
