@@ -911,11 +911,93 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
     };
   }
 
+  async function performPix2TextFormula(params: { body: unknown }): Promise<{
+    status: number;
+    body: { ok: boolean; latex?: string; confidence?: number; engine?: string; error?: string };
+  }> {
+    if (!params.body || typeof params.body !== 'object') {
+      return { status: 400, body: { ok: false, error: 'Formula image payload is required.' } };
+    }
+
+    const service = validateConfiguredServiceUrl(env.PIX2TEXT_SERVICE_URL);
+    if (!service.valid || !service.normalizedUrl) {
+      return {
+        status: 503,
+        body: { ok: false, error: 'Pix2Text formula service is not configured.' },
+      };
+    }
+
+    const rec = params.body as Record<string, unknown>;
+    const raw = typeof rec.base64Data === 'string' ? rec.base64Data.trim() : '';
+    const match = raw.match(/^data:image\/png;base64,(.+)$/i);
+    const base64 = match?.[1] ?? '';
+    if (!base64) {
+      return { status: 400, body: { ok: false, error: 'A PNG formula crop is required.' } };
+    }
+
+    const bytes = Buffer.from(base64, 'base64');
+    const isPng =
+      bytes.length >= 8 &&
+      bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    if (!isPng || bytes.length > 4 * 1024 * 1024) {
+      return { status: 413, body: { ok: false, error: 'Formula crop is invalid or exceeds 4 MB.' } };
+    }
+
+    try {
+      const form = new FormData();
+      form.append('image', new Blob([bytes], { type: 'image/png' }), 'formula.png');
+      const headers: Record<string, string> = {};
+      const token = env.PIX2TEXT_API_TOKEN?.trim();
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const upstream = await fetchImpl(`${service.normalizedUrl}/formula`, {
+        method: 'POST',
+        headers,
+        body: form,
+        signal: AbortSignal.timeout(60_000),
+      });
+      const data = (await upstream.json().catch(() => null)) as
+        | { ok?: boolean; latex?: string; confidence?: number | null; error?: string; detail?: string }
+        | null;
+
+      if (!upstream.ok || !data?.ok || !data.latex?.trim()) {
+        return {
+          status: 502,
+          body: {
+            ok: false,
+            engine: 'pix2text',
+            error: data?.error || data?.detail || `Pix2Text returned HTTP ${upstream.status}.`,
+          },
+        };
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          engine: 'pix2text',
+          latex: data.latex.trim(),
+          ...(typeof data.confidence === 'number' ? { confidence: Math.max(0, Math.min(1, data.confidence)) } : {}),
+        },
+      };
+    } catch (error) {
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          engine: 'pix2text',
+          error: error instanceof Error ? error.message.slice(0, 180) : 'Pix2Text request failed.',
+        },
+      };
+    }
+  }
+
   return {
     validateAndOptimizeBinary,
     crossCheckWithAi,
     performVisionOcr,
     performHandwritingOcr,
+    performPix2TextFormula,
   };
 }
 
