@@ -540,6 +540,49 @@ export async function extractMathFormulasAdvanced(
         return { x: hit.x0, y: hit.y0, width: hit.x1 - hit.x0, height: hit.y1 - hit.y0 };
       }
     }
+
+    // Recover a formula's exact word span when line-level OCR did not preserve a matching line.
+    if (wordBoxes?.length) {
+      const sorted = [...wordBoxes].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+      const bands: OcrWordBox[][] = [];
+      for (const word of sorted) {
+        const wordCenter = (word.y0 + word.y1) / 2;
+        const band = bands.find((candidate) => {
+          const center = candidate.reduce((sum, item) => sum + (item.y0 + item.y1) / 2, 0) / candidate.length;
+          const height = candidate.reduce((sum, item) => sum + Math.max(1, item.y1 - item.y0), 0) / candidate.length;
+          const lineTop = candidate[0].lineY0;
+          const sameLine = word.lineY0 !== undefined && lineTop !== undefined
+            ? Math.abs(word.lineY0 - lineTop) <= Math.max(2, height * 0.25)
+            : Math.abs(wordCenter - center) <= Math.max(5, height * 0.45);
+          return sameLine;
+        });
+        if (band) band.push(word);
+        else bands.push([word]);
+      }
+
+      for (const band of bands) {
+        const ordered = [...band].sort((a, b) => a.x0 - b.x0);
+        const pieces = ordered.map((word) => word.text.replace(/\s+/g, '').toLowerCase());
+        const combined = pieces.join('');
+        const start = combined.indexOf(normNeedle);
+        if (start < 0) continue;
+        const end = start + normNeedle.length;
+        let cursor = 0;
+        const matched: OcrWordBox[] = [];
+        ordered.forEach((word, index) => {
+          const pieceEnd = cursor + pieces[index].length;
+          if (pieceEnd > start && cursor < end) matched.push(word);
+          cursor = pieceEnd;
+        });
+        if (matched.length) {
+          const x0 = Math.min(...matched.map((word) => word.x0));
+          const y0 = Math.min(...matched.map((word) => word.y0));
+          const x1 = Math.max(...matched.map((word) => word.x1));
+          const y1 = Math.max(...matched.map((word) => word.y1));
+          return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        }
+      }
+    }
     return undefined;
   };
 
