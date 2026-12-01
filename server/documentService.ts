@@ -992,12 +992,134 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
     }
   }
 
+  async function performPix2TextDetect(params: { body: unknown }): Promise<{
+    status: number;
+    body: {
+      ok: boolean;
+      engine?: string;
+      formulas?: Array<{
+        type: 'isolated' | 'embedding';
+        latex: string;
+        confidence?: number;
+        bbox: { x: number; y: number; width: number; height: number };
+      }>;
+      error?: string;
+    };
+  }> {
+    if (!params.body || typeof params.body !== 'object') {
+      return { status: 400, body: { ok: false, error: 'Formula page payload is required.' } };
+    }
+
+    const service = validateConfiguredServiceUrl(env.PIX2TEXT_SERVICE_URL);
+    const token = env.PIX2TEXT_API_TOKEN?.trim();
+    if (!service.valid || !service.normalizedUrl || !token) {
+      return {
+        status: 503,
+        body: { ok: false, error: 'Pix2Text formula service URL and API token are not configured.' },
+      };
+    }
+
+    const rec = params.body as Record<string, unknown>;
+    const raw = typeof rec.base64Data === 'string' ? rec.base64Data.trim() : '';
+    const match = raw.match(/^data:image\/png;base64,(.+)$/i);
+    const base64 = match?.[1] ?? '';
+    if (!base64) {
+      return { status: 400, body: { ok: false, error: 'A PNG page image is required.' } };
+    }
+
+    const bytes = Buffer.from(base64, 'base64');
+    const isPng =
+      bytes.length >= 8 &&
+      bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    if (!isPng || bytes.length > 8 * 1024 * 1024) {
+      return { status: 413, body: { ok: false, error: 'Page image is invalid or exceeds 8 MB.' } };
+    }
+
+    try {
+      const form = new FormData();
+      const blobBytes = new Uint8Array(bytes.byteLength);
+      blobBytes.set(bytes);
+      form.append('image', new Blob([blobBytes.buffer], { type: 'image/png' }), 'page.png');
+
+      const upstream = await fetchImpl(`${service.normalizedUrl}/detect`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+        signal: AbortSignal.timeout(90_000),
+      });
+      const data = (await upstream.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            engine?: string;
+            formulas?: Array<{
+              type?: string;
+              latex?: string;
+              confidence?: number | null;
+              bbox?: { x?: number; y?: number; width?: number; height?: number };
+            }>;
+            error?: string;
+            detail?: string;
+          }
+        | null;
+
+      if (!upstream.ok || !data?.ok || !Array.isArray(data.formulas)) {
+        return {
+          status: 502,
+          body: {
+            ok: false,
+            engine: 'pix2text',
+            error: data?.error || data?.detail || `Pix2Text returned HTTP ${upstream.status}.`,
+          },
+        };
+      }
+
+      const formulas = data.formulas.flatMap((formula) => {
+        const box = formula.bbox;
+        const type = formula.type === 'embedding' ? 'embedding' : 'isolated';
+        if (
+          !formula.latex?.trim() ||
+          !box ||
+          ![box.x, box.y, box.width, box.height].every((value) => typeof value === 'number' && Number.isFinite(value)) ||
+          box.width! <= 0 ||
+          box.height! <= 0
+        ) {
+          return [];
+        }
+        return [{
+          type,
+          latex: formula.latex.trim(),
+          ...(typeof formula.confidence === 'number'
+            ? { confidence: Math.max(0, Math.min(1, formula.confidence)) }
+            : {}),
+          bbox: {
+            x: Math.max(0, box.x!),
+            y: Math.max(0, box.y!),
+            width: box.width!,
+            height: box.height!,
+          },
+        }];
+      });
+
+      return { status: 200, body: { ok: true, engine: 'pix2text', formulas } };
+    } catch (error) {
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          engine: 'pix2text',
+          error: error instanceof Error ? error.message.slice(0, 180) : 'Pix2Text formula detection failed.',
+        },
+      };
+    }
+  }
+
   return {
     validateAndOptimizeBinary,
     crossCheckWithAi,
     performVisionOcr,
     performHandwritingOcr,
     performPix2TextFormula,
+    performPix2TextDetect,
   };
 }
 
