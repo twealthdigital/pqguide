@@ -1287,8 +1287,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                           icon={<Eye className="w-3.5 h-3.5" />}
                           onClick={() => {
                             setPreviewMode('extracted');
-                            setEditingExtracted(false);
-                            setExtractedDraft(doc.extractedText);
                             setPreviewRecord(doc);
                           }}
                         >
@@ -1493,6 +1491,10 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                         wordCount: previewRecord.extractedText.split(/\\s+/).filter(Boolean).length,
                         ocrApplied: false,
                         ocrConfidence: null,
+                        diagrams: previewRecord.diagrams,
+                        tables: previewRecord.tables,
+                        formulas: previewRecord.formulas,
+                        warnings: [],
                       }}
                       variant="student"
                     />
