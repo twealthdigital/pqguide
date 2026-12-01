@@ -102,14 +102,20 @@ def detect_formulas(image: Image.Image) -> dict[str, Any]:
         if not candidates:
             return {"ok": True, "engine": "pix2text", "formulas": []}
 
-        recognized = RECOGNIZER.recognize(
-            [candidate[2] for candidate in candidates],
-            batch_size=4,
-            use_post_process=True,
-            return_text=False,
-        )
-        if isinstance(recognized, dict):
-            recognized = [recognized]
+        try:
+            recognized = RECOGNIZER.recognize(
+                [candidate[2] for candidate in candidates],
+                batch_size=4,
+                use_post_process=True,
+                return_text=False,
+            )
+            if isinstance(recognized, dict):
+                recognized = [recognized]
+            if not isinstance(recognized, list):
+                recognized = []
+        except Exception:
+            # Keep MFD coordinates even if one batch of LaTeX decoding fails.
+            recognized = []
 
     formulas: list[dict[str, Any]] = []
     for index, candidate in enumerate(candidates):
