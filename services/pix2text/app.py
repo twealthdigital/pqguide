@@ -112,15 +112,14 @@ def detect_formulas(image: Image.Image) -> dict[str, Any]:
             recognized = [recognized]
 
     formulas: list[dict[str, Any]] = []
-    for candidate, result in zip(candidates, recognized):
-        if not isinstance(result, dict):
-            continue
+    for index, candidate in enumerate(candidates):
+        result = recognized[index] if index < len(recognized) and isinstance(recognized[index], dict) else {}
         latex = str(result.get("text") or "").strip()
-        if not latex:
-            continue
         raw_score = result.get("score")
-        confidence = float(raw_score) if isinstance(raw_score, (float, int)) else None
+        confidence = float(raw_score) if isinstance(raw_score, (float, int)) else 0.0
         x0, y0, x1, y1 = candidate[1]
+        # Keep every detected region, even when MFR cannot decode it. PQGuide
+        # needs the position to draw a red editable placeholder instead of dropping it.
         formulas.append({
             "type": candidate[0],
             "latex": latex,
