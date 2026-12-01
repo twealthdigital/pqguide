@@ -514,7 +514,6 @@ export function createPix2TextMathAdapter(): MathOcrAdapter {
         if (!payload.ok || !Array.isArray(payload.formulas)) return [];
         return payload.formulas.flatMap((formula) => {
           if (
-            !formula.latex?.trim() ||
             !formula.bbox ||
             ![formula.bbox.x, formula.bbox.y, formula.bbox.width, formula.bbox.height]
               .every((value) => Number.isFinite(value)) ||
@@ -522,7 +521,7 @@ export function createPix2TextMathAdapter(): MathOcrAdapter {
             formula.bbox.height <= 0
           ) return [];
           return [{
-            latex: formula.latex.trim(),
+            latex: formula.latex?.trim() || '',
             confidence: typeof formula.confidence === 'number'
               ? Math.max(0, Math.min(1, formula.confidence))
               : 0,
