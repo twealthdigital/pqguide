@@ -46,9 +46,7 @@ import {
   type ClientOcrCapabilities,
   type OcrEngineMode,
 } from '../services/intelligence/ocrRouter';
-import {
-  ReconstructedPageFlow,
-} from '../components/academic/AcademicContentRenderer';
+import { EditableDocumentCanvas } from '../components/academic/EditableDocumentCanvas';
 import {
   DetailDialog,
   SectionHeadingBar,
@@ -1399,7 +1397,8 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
             : undefined
         }
         icon={<FileText className="w-4 h-4" />}
-        maxWidthClass="max-w-4xl"
+        maxWidthClass="max-w-[96vw]"
+        maxHeightClass="max-h-[94dvh]"
         footer={null}
       >
         {previewRecord && (
@@ -1441,7 +1440,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                     return source ? (
                       <div
                         key={pg.pageNumber}
-                        className="mx-auto max-w-[816px] bg-white border border-[#D9DCE3] shadow-sm p-2"
+                        className="mx-auto max-w-[1200px] bg-white border border-[#D9DCE3] shadow-sm p-2"
                       >
                         <img
                           src={source}
@@ -1455,7 +1454,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                   <img
                     src={sanitizeSafeUrl(previewRecord.optimizedPreviewUrl)}
                     alt={`Original of ${previewRecord.title}`}
-                    className="mx-auto w-full max-w-[816px] h-auto bg-white border border-[#D9DCE3] shadow-sm"
+                    className="mx-auto w-full max-w-[1200px] h-auto bg-white border border-[#D9DCE3] shadow-sm"
                   />
                 ) : (
                   <p className="text-center text-sm text-[#686C78] py-10">
@@ -1467,38 +1466,24 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
               <div className="space-y-6">
                 {previewRecord.pages.length > 0 ? (
                   previewRecord.pages.map((pg) => (
-                    <section
-                      key={pg.pageNumber}
-                      className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
-                      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
-                    >
-                      <ReconstructedPageFlow
-                        page={pg}
-                        variant="student"
-                        showPageHeaderFooter
-                      />
-                    </section>
+                    <EditableDocumentCanvas key={pg.pageNumber} page={pg} />
                   ))
                 ) : (
-                  <section
-                    className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
-                    style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
-                  >
-                    <ReconstructedPageFlow
-                      page={{
-                        pageNumber: 1,
-                        text: previewRecord.extractedText,
-                        wordCount: previewRecord.extractedText.split(/\\s+/).filter(Boolean).length,
-                        ocrApplied: false,
-                        ocrConfidence: null,
-                        diagrams: previewRecord.diagrams,
-                        tables: previewRecord.tables,
-                        formulas: previewRecord.formulas,
-                        warnings: [],
-                      }}
-                      variant="student"
-                    />
-                  </section>
+                  <EditableDocumentCanvas
+                    page={{
+                      pageNumber: 1,
+                      text: previewRecord.extractedText,
+                      wordCount: previewRecord.extractedText.split(/\s+/).filter(Boolean).length,
+                      pageWidth: 794,
+                      pageHeight: 1123,
+                      ocrApplied: false,
+                      ocrConfidence: null,
+                      diagrams: previewRecord.diagrams,
+                      tables: previewRecord.tables,
+                      formulas: previewRecord.formulas,
+                      warnings: [],
+                    }}
+                  />
                 )}
               </div>
             )}
