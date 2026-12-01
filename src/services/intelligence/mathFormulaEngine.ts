@@ -10,6 +10,16 @@ export interface MathOcrAdapter {
     height?: number;
     rawText?: string;
   }): Promise<{ latex: string; confidence: number; uncertain?: boolean }>;
+  detectFormulaRegions?(input: {
+    gray: Uint8Array;
+    width: number;
+    height: number;
+  }): Promise<Array<{
+    latex: string;
+    confidence: number;
+    type: 'isolated' | 'embedding';
+    bbox: { x: number; y: number; width: number; height: number };
+  }>>;
 }
 
 export interface MathExtractionInput {
@@ -443,6 +453,11 @@ function extract2DMathFromWordBoxes(
 }
 
 export function createPix2TextMathAdapter(): MathOcrAdapter {
+  const encodePage = async (gray: Uint8Array, width: number, height: number) => {
+    const encoded = await encodeGrayToPngDataUrl(gray, width, height);
+    return encoded.dataUrl;
+  };
+
   return {
     name: 'pix2text',
     async recognizeFormulaRegion(input) {
@@ -450,11 +465,11 @@ export function createPix2TextMathAdapter(): MathOcrAdapter {
         return { latex: '', confidence: 0, uncertain: true };
       }
       try {
-        const encoded = await encodeGrayToPngDataUrl(input.gray, input.width, input.height);
+        const base64Data = await encodePage(input.gray, input.width, input.height);
         const response = await fetch('/api/documents/pix2text-formula', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ base64Data: encoded.dataUrl }),
+          body: JSON.stringify({ base64Data }),
         });
         if (!response.ok) return { latex: '', confidence: 0, uncertain: true };
         const payload = (await response.json()) as {
@@ -475,6 +490,48 @@ export function createPix2TextMathAdapter(): MathOcrAdapter {
         };
       } catch {
         return { latex: '', confidence: 0, uncertain: true };
+      }
+    },
+    async detectFormulaRegions(input) {
+      if (!input.gray || !input.width || !input.height || typeof fetch !== 'function') return [];
+      try {
+        const base64Data = await encodePage(input.gray, input.width, input.height);
+        const response = await fetch('/api/documents/pix2text-detect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ base64Data }),
+        });
+        if (!response.ok) return [];
+        const payload = (await response.json()) as {
+          ok?: boolean;
+          formulas?: Array<{
+            type?: 'isolated' | 'embedding';
+            latex?: string;
+            confidence?: number;
+            bbox?: { x: number; y: number; width: number; height: number };
+          }>;
+        };
+        if (!payload.ok || !Array.isArray(payload.formulas)) return [];
+        return payload.formulas.flatMap((formula) => {
+          if (
+            !formula.latex?.trim() ||
+            !formula.bbox ||
+            ![formula.bbox.x, formula.bbox.y, formula.bbox.width, formula.bbox.height]
+              .every((value) => Number.isFinite(value)) ||
+            formula.bbox.width <= 0 ||
+            formula.bbox.height <= 0
+          ) return [];
+          return [{
+            latex: formula.latex.trim(),
+            confidence: typeof formula.confidence === 'number'
+              ? Math.max(0, Math.min(1, formula.confidence))
+              : 0,
+            type: formula.type === 'embedding' ? 'embedding' as const : 'isolated' as const,
+            bbox: formula.bbox,
+          }];
+        });
+      } catch {
+        return [];
       }
     },
   };
