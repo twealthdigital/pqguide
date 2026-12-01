@@ -475,6 +475,42 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.ok(fig.diagramType);
   });
 
+  test('4b. OCR-recognized circular text is not emitted as a diagram image', async () => {
+    const w = 640;
+    const h = 420;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <path d="M90 110 H550 V300 H90 Z M110 155 H530 M110 205 H530 M110 255 H530"
+        fill="none" stroke="#111111" stroke-width="5"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const lines = [
+      { text: 'CIRCULAR TO ALL STUDENTS', x0: 120, y0: 120, x1: 500, y1: 145 },
+      { text: 'Academic session and registration', x0: 120, y0: 165, x1: 500, y1: 190 },
+      { text: 'Students are hereby informed to complete', x0: 120, y0: 215, x1: 500, y1: 240 },
+      { text: 'the process before the stated deadline', x0: 120, y0: 265, x1: 500, y1: 290 },
+    ];
+    const diagrams = await extractRasterDiagramsFromGrayscale({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      lineBoxes: lines,
+      wordBoxes: lines.flatMap((line) =>
+        line.text.split(/\\s+/).map((word, index) => ({
+          text: word,
+          x0: line.x0 + index * 24,
+          y0: line.y0,
+          x1: line.x0 + index * 24 + 22,
+          y1: line.y1,
+        }))
+      ),
+      ocrText: lines.map((line) => line.text).join(' '),
+    });
+    assert.equal(diagrams.length, 0, 'recognized text must remain editable text, not an image crop');
+  });
+
   test('5. OMR Recognition accurately classifies answered, unanswered & multiple-shaded bubbles without auto-grading', async () => {
     // 5 rows x 4 columns (A B C D):
     // Row 1: B filled; Row 2: A filled; Row 3: all blank; Row 4: A + C both filled; Row 5: D filled
