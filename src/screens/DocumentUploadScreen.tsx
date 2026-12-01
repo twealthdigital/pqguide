@@ -72,6 +72,7 @@ interface QueueItem {
   currentPage?: number;
   totalPages?: number;
   progressPercent?: number;
+  matchingAccuracy?: number;
   ocrProgress?: number;
   preprocessingStatus?: string;
   error?: string;
@@ -346,6 +347,12 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         });
         return;
       }
+      patchQueueItem(id, {
+        matchingAccuracy: typeof artifact.averageOcrConfidence === 'number'
+          ? Math.round(artifact.averageOcrConfidence)
+          : undefined,
+        stageLabel: 'Document reconstruction complete · verifying text',
+      });
 
       // Optional server binary optimization & Redis SHA-256 lookup when under 2.5 MB image/document
       let serverOptimizedPreviewUrl: string | undefined;
@@ -1121,6 +1128,29 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
             icon={<FileText className="w-4 h-4" />}
           />
 
+          {queue.some(item => item.status === 'processing') && (
+            <div className="sticky top-2 z-20 rounded-xl border border-neutral-200 bg-white/95 p-3 shadow-md backdrop-blur">
+              {queue.filter(item => item.status === 'processing').map(item => (
+                <div key={item.id} className="space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-neutral-800">
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                      <span className="truncate">{item.fileName} · Reconstructing document</span>
+                    </span>
+                    <span className="shrink-0 text-xs font-bold tabular-nums text-neutral-700">
+                      {typeof item.matchingAccuracy === 'number'
+                        ? `Text match confidence · ${item.matchingAccuracy}%`
+                        : `Scanning · ${Math.max(0, Math.min(99, item.progressPercent ?? 5))}%`}
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-neutral-100">
+                    <div className="h-full rounded-full bg-neutral-800 transition-all duration-300"
+                      style={{ width: `${Math.max(5, Math.min(100, item.progressPercent ?? 5))}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="space-y-3">
             {visibleQueue.map((item) => {
               const isPending =
