@@ -205,7 +205,7 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     console.info(
       `[Visual Fidelity Exam 1] Q=${artifact.academicStructure?.questions.length}, Shapes=${page.shapes?.length}, Logos=${logoAssets.length}, OCRTitleBox=${JSON.stringify(mappedTitleBox)}, PixelTitleBox=${JSON.stringify(renderedTitleInk)}, TitleIoU=${titleIou.toFixed(2)}, SubsetWER=${(cerRes.wer * 100).toFixed(1)}%`
     );
-    assert.ok(titleIou > 0.35, `Expected heading bbox IoU > 0.35, got ${titleIou.toFixed(2)}`);
+    assert.ok(titleIou >= 0.90, `Expected title OCR box IoU >= 0.90 against rendered glyph pixels, got ${titleIou.toFixed(2)}`);
 
     // Student archival sanitization round-trip preserves layout geometry & crops while stripping admin diagnostics
     const sanitized = (
@@ -369,6 +369,8 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     console.info(
       `[Visual Fidelity Rotated+Dim] RotDeg=${rotPage.pageRotationDeg ?? 0}, Preprocessing=${(rotPage.preprocessingApplied ?? []).join(',')}, CER=${(rotMetrics.cer * 100).toFixed(1)}%, Text="${rotPage.text.replace(/\s+/g, ' ').slice(0, 120)}"`
     );
+    // Require accuracy against every visible line, including answer options, not only a partial heading.
+    assert.ok(rotMetrics.cer < 0.10, `Expected rotated low-light CER < 10%, got ${(rotMetrics.cer * 100).toFixed(1)}%`);
     // Upright text might yield 270deg correction or OSD detection; ensure readable extraction occurred
     assert.ok(rotPage.wordCount >= 4 || rotText.includes('GNS'), 'Expected text extracted from rotated low-light capture');
     assert.ok(/^data:image\/(png|jpeg|webp);base64,/.test(rotPage.originalPageImageUrl ?? ''));
