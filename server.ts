@@ -125,6 +125,10 @@ export function createApiApp(deps?: OtpEngineDeps) {
     void documentHandlers.handlePix2TextFormula(req, res);
   });
 
+  app.post('/api/documents/pix2text-detect', (req: Request, res: Response) => {
+    void documentHandlers.handlePix2TextDetect(req, res);
+  });
+
   app.post('/api/documents/validate', (req: Request, res: Response) => {
     void documentHandlers.handleValidate(req, res);
   });
