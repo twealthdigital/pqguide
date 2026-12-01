@@ -174,7 +174,11 @@ export function convertRawEquationToLatex(raw: string): string {
   );
 
   // sqrt(...) -> \sqrt{...}
-  expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
+    // One-sided grouped fractions: (a + b)/c and a/(b + c)
+  expr = expr.replace(/\(([^()\n]{1,48})\)\s*\/\s*([A-Za-z0-9]+)\b/g, '\\frac{$1}{$2}');
+  expr = expr.replace(/\b([A-Za-z0-9]+)\s*\/\s*\(([^()\n]{1,48})\)/g, '\\frac{$1}{$2}');
+
+expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
 
   // Caret exponents x^2 or x^(n+1) -> x^{2} / x^{n+1}
   expr = expr.replace(/\^\(([^)]+)\)/g, '^{$1}');
@@ -189,14 +193,23 @@ export function convertRawEquationToLatex(raw: string): string {
 }
 
 /**
- * Reconstructs 2D spatial mathematical layout (superscripts, subscripts, and stacked fractions)
+ * function hasFractionSyntax(line: string): boolean {
+  const candidate = line.trim()
+    .replace(/\b\d{4}\s*\/\s*\d{4}\b/g, ' ')
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+    .replace(/\b[A-Z]{2,8}\s*\/\s*\d{2,6}\b/g, ' ');
+  const operand = '(?:\\([^()\\n]{1,40}\\)|[A-Za-z][A-Za-z0-9_]{0,3}|\\d+(?:\\.\\d+)?)';
+  return new RegExp('(?<![A-Za-z0-9_])' + operand + '\\s*\\/\\s*' + operand + '(?![A-Za-z0-9_])').test(candidate);
+}
+
+Reconstructs 2D spatial mathematical layout (superscripts, subscripts, and stacked fractions)
  * directly from OCR word bounding boxes so x^2 or stacked a/b is not blindly flattened.
  */
 function extract2DMathFromWordBoxes(
   wordBoxes: OcrWordBox[],
   pageNumber: number
 ): ExtractedFormula[] {
-  if (!wordBoxes || wordBoxes.length < 3) return [];
+  if (!wordBoxes || wordBoxes.length < 2) return [];
 
   // Group words into horizontal bands
   const sorted = [...wordBoxes].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
@@ -462,7 +475,8 @@ export async function extractMathFormulasAdvanced(
 
     const hasMathOperator =
       /[=<>≤≥≠≈∑∫√∂∇±×÷∞α-ωΑ-Ω⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]/.test(line) ||
-      /\bsqrt\s*\(|\[\[.+,.+\]\]|\b10\^[+-]?\d+|\b[a-zA-Z]\^[0-9a-zA-Z({]/.test(line);
+      /\bsqrt\s*\(|\[\[.+,.+\]\]|\b10\^[+-]?\d+|\b[a-zA-Z]\^[0-9a-zA-Z({]/.test(line) ||
+      hasFractionSyntax(line);
 
     if (!hasMathOperator) continue;
 
@@ -566,7 +580,12 @@ export function injectInlineLatexIntoText(line: string): string {
       s = s.replace(/(√\([^)]+\)|√[A-Za-z0-9]+)/g, (m) => `$${convertRawEquationToLatex(m)}$`);
       // Explicit algebraic fraction (num)/(den)
       s = s.replace(/\(([^()]{1,32})\)\s*\/\s*\(([^()]{1,32})\)/g, (m) => `$${convertRawEquationToLatex(m)}$`);
-      // Integrals / summations / Greek math symbols with adjacent variables
+            // Simple inline fractions such as 1/2 or x/y; longer IDs and dates stay plain text.
+      s = s.replace(
+        /(?<![A-Za-z0-9_/])((?:\d{1,3}(?:\.\d+)?|[A-Za-z]))\s*\/\s*((?:\d{1,3}(?:\.\d+)?|[A-Za-z]))(?![A-Za-z0-9_/])/g,
+        (m) => `$${convertRawEquationToLatex(m)}$`
+      );
+// Integrals / summations / Greek math symbols with adjacent variables
       s = s.replace(
         /([∑∫∂∇±×÷≤≥≠≈α-ωΑ-Ω](?:\s*[A-Za-z0-9_^{}()+\-*/=,.]+){0,4})/g,
         (m) => {
