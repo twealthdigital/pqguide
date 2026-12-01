@@ -178,6 +178,9 @@ describe('Document Intelligence, Security, Verification & Academic AI Suite', ()
     assert.equal(artifact.session, '2023/2024');
     assert.equal(artifact.semester, 'First Semester');
     assert.ok(artifact.formulas.length >= 1, 'Expected LaTeX formula extraction from PDF');
+    const nativeFormula = artifact.formulas.find((formula) => formula.rawText.includes('T(n)'));
+    assert.ok(nativeFormula?.bbox, 'Native PDF formula must keep its exact page position');
+    assert.ok(nativeFormula.bbox.width > 0 && nativeFormula.bbox.height > 0);
     assert.ok(artifact.extractedText.includes('binary search'));
   });
 
