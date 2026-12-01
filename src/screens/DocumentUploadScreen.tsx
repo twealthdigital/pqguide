@@ -19,7 +19,6 @@ import type {
   AcademicDocCategory,
   AcademicDocumentRecord,
   AuthenticatedUser,
-  DetailedAcademicCategory,
   DocumentPublishOptions,
   SemesterType,
   StudentLevel,
@@ -42,17 +41,13 @@ import {
   type ScanStageId,
 } from '../services/intelligence/documentScannerEngine';
 import { validateScannedDocument } from '../services/intelligence/validationEngine';
-import { mapDetailedToLegacyCategory } from '../services/intelligence/documentClassifier';
-import { downloadOriginalDocumentFile } from '../services/intelligence/storageAdapter';
 import {
   queryServerOcrCapabilities,
   type ClientOcrCapabilities,
   type OcrEngineMode,
 } from '../services/intelligence/ocrRouter';
 import {
-  AcademicBlocksRenderer,
   ReconstructedPageFlow,
-  SuperAdminIntelligenceSuite,
 } from '../components/academic/AcademicContentRenderer';
 import {
   DetailDialog,
@@ -221,8 +216,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [previewRecord, setPreviewRecord] = useState<AcademicDocumentRecord | null>(null);
   const [previewMode, setPreviewMode] = useState<'extracted' | 'optimized'>('extracted');
-  const [editingExtracted, setEditingExtracted] = useState(false);
-  const [extractedDraft, setExtractedDraft] = useState('');
   const [decliningId, setDecliningId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -1397,154 +1390,97 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         </SurfaceCard>
       )}
 
-      {/* Completed Document Inspection Dialog */}
+      {/* Text-first document preview. The source image is optional and never used as the extracted output. */}
       <DetailDialog
         open={Boolean(previewRecord)}
         onClose={() => setPreviewRecord(null)}
         title={previewRecord?.title ?? 'Document Preview'}
         subtitle={
           previewRecord
-            ? `${previewRecord.courseCode} · ${previewRecord.detectedFormat.toUpperCase()} · ${previewRecord.pageCount} page(s)`
+            ? `${previewRecord.courseCode} · ${previewRecord.pageCount} page(s)`
             : undefined
         }
         icon={<FileText className="w-4 h-4" />}
-        maxWidthClass="max-w-3xl"
-        footer={
-          null
-        }
+        maxWidthClass="max-w-4xl"
+        footer={null}
       >
         {previewRecord && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F6F7F9] p-3 border border-[#1A1B20]/10">
-              <div className="space-y-0.5 text-xs">
-                <p className="font-bold text-[#1A1B20]">{uploadStatus(previewRecord, isSuperAdmin).label}</p>
-                {isSuperAdmin && (
-                  <p className="text-[#505460]">
-                    SHA-256: <span className="font-mono-tabular">{previewRecord.sha256.slice(0, 16)}...</span>
+            <div className="flex items-center justify-center gap-2 border-b border-[#1A1B20]/10 pb-3">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('extracted')}
+                aria-pressed={previewMode === 'extracted'}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                  previewMode === 'extracted'
+                    ? 'bg-[#1D1E23] text-white'
+                    : 'bg-[#F6F7F9] text-[#505460] border border-[#1A1B20]/10'
+                }`}
+              >
+                Extracted View
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('optimized')}
+                aria-pressed={previewMode === 'optimized'}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                  previewMode === 'optimized'
+                    ? 'bg-[#1D1E23] text-white'
+                    : 'bg-[#F6F7F9] text-[#505460] border border-[#1A1B20]/10'
+                }`}
+              >
+                Original
+              </button>
+            </div>
+
+            {previewMode === 'optimized' ? (
+              <div className="space-y-5">
+                {previewRecord.pages.length > 0 ? (
+                  previewRecord.pages.map((pg) => {
+                    const source = sanitizeSafeUrl(
+                      pg.originalPageImageUrl || pg.renderedPreviewUrl || previewRecord.optimizedPreviewUrl
+                    );
+                    return source ? (
+                      <div
+                        key={pg.pageNumber}
+                        className="mx-auto max-w-[816px] bg-white border border-[#D9DCE3] shadow-sm p-2"
+                      >
+                        <img
+                          src={source}
+                          alt={`Original page ${pg.pageNumber}`}
+                          className="w-full h-auto object-contain"
+                        />
+                      </div>
+                    ) : null;
+                  })
+                ) : sanitizeSafeUrl(previewRecord.optimizedPreviewUrl) ? (
+                  <img
+                    src={sanitizeSafeUrl(previewRecord.optimizedPreviewUrl)}
+                    alt={`Original of ${previewRecord.title}`}
+                    className="mx-auto w-full max-w-[816px] h-auto bg-white border border-[#D9DCE3] shadow-sm"
+                  />
+                ) : (
+                  <p className="text-center text-sm text-[#686C78] py-10">
+                    Original file preview is unavailable.
                   </p>
                 )}
               </div>
-              {sanitizeSafeUrl(previewRecord.optimizedPreviewUrl) && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewMode('extracted')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
-                      previewMode === 'extracted'
-                        ? 'bg-[#1D1E23] text-white'
-                        : 'bg-white text-[#505460] border border-[#1A1B20]/10'
-                    }`}
-                  >
-                    Extracted View
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewMode('optimized')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
-                      previewMode === 'optimized'
-                        ? 'bg-[#1D1E23] text-white'
-                        : 'bg-white text-[#505460] border border-[#1A1B20]/10'
-                    }`}
-                  >
-                    Original
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {previewMode === 'optimized' && sanitizeSafeUrl(previewRecord.optimizedPreviewUrl) ? (
-              <div className="rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] p-3">
-                <img
-                  src={sanitizeSafeUrl(previewRecord.optimizedPreviewUrl)}
-                  alt={`Original of ${previewRecord.title}`}
-                  className="w-full max-h-[420px] object-contain rounded-xl bg-white"
-                />
-              </div>
             ) : (
-              <div className="space-y-4">
-                {previewRecord.unprocessedPages && previewRecord.unprocessedPages.length > 0 && (
-                  <div className="rounded-2xl bg-[#FEF3C7] border border-[#FDE68A] px-3.5 py-2.5 text-xs font-semibold text-[#92400E]">
-                    Pages {previewRecord.unprocessedPages[0]}–{previewRecord.unprocessedPages[previewRecord.unprocessedPages.length - 1]} exceed the safety page limit and were not scanned.
-                  </div>
-                )}
-                {canManage(previewRecord) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] px-3.5 py-2.5 text-xs">
-                    <span className="font-semibold text-[#505460]">
-                      Extraction quality: <strong className="text-[#1A1B20]">{qualityBadge(previewRecord.extractionQualityStatus).label}</strong>
-                      {previewRecord.averageOcrConfidence !== null &&
-                        ` · Avg OCR ${previewRecord.averageOcrConfidence}%`}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {!editingExtracted ? (
-                        <TactileButton
-                          variant="light"
-                          size="sm"
-                          icon={<Pencil className="w-3.5 h-3.5" />}
-                          onClick={() => {
-                            setExtractedDraft(previewRecord.extractedText);
-                            setEditingExtracted(true);
-                          }}
-                        >
-                          Edit extracted text
-                        </TactileButton>
-                      ) : (
-                        <>
-                          <TactileButton
-                            variant="light"
-                            size="sm"
-                            onClick={() => setEditingExtracted(false)}
-                          >
-                            Cancel
-                          </TactileButton>
-                          <TactileButton
-                            variant="dark"
-                            size="sm"
-                            onClick={() => {
-                              try {
-                                const updated = archiveRepository.updateAcademicDocumentDetails(
-                                  currentUser,
-                                  previewRecord.id,
-                                  { extractedText: extractedDraft }
-                                );
-                                setPreviewRecord(updated);
-                                setEditingExtracted(false);
-                                setNotice(`Saved edited extracted text for "${updated.title}".`);
-                              } catch (err) {
-                                setBannerError(err instanceof Error ? err.message : 'Unable to save text edits.');
-                              }
-                            }}
-                          >
-                            Save text
-                          </TactileButton>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-                {editingExtracted && (
-                  <textarea
-                    value={extractedDraft}
-                    onChange={(e) => setExtractedDraft(e.target.value)}
-                    rows={12}
-                    className="w-full rounded-2xl border border-[#1A1B20]/15 bg-white p-3.5 font-mono-tabular text-xs leading-relaxed text-[#1A1B20]"
-                  />
-                )}
+              <div className="space-y-6">
                 {previewRecord.pages.length > 0 ? (
-                  <div className="space-y-6">
-                    {previewRecord.pages.map((pg) => (
-                      <section
-                        key={pg.pageNumber}
-                        className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
-                        style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
-                      >
-                        <ReconstructedPageFlow
-                          page={pg}
-                          variant="student"
-                          showPageHeaderFooter
-                        />
-                      </section>
-                    ))}
-                  </div>
+                  previewRecord.pages.map((pg) => (
+                    <section
+                      key={pg.pageNumber}
+                      className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
+                      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+                    >
+                      <ReconstructedPageFlow
+                        page={pg}
+                        variant="student"
+                        showPageHeaderFooter
+                      />
+                    </section>
+                  ))
                 ) : (
                   <section
                     className="mx-auto w-full max-w-[816px] min-h-[1056px] bg-white border border-[#D9DCE3] shadow-sm px-8 py-10 sm:px-14 sm:py-16"
@@ -1561,64 +1497,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                       variant="student"
                     />
                   </section>
-                )}
-
-                {isSuperAdmin && (
-                <AcademicBlocksRenderer
-                  blocks={previewRecord.deterministicChecks
-                    .filter((c) => !c.passed)
-                    .map((c) => ({
-                      type: 'paragraph' as const,
-                      title: c.label,
-                      text: c.detail,
-                    }))}
-                />
-                )}
-
-                {isSuperAdmin && (
-                  <SuperAdminIntelligenceSuite
-                    doc={previewRecord}
-                    onOverrideCategory={(nextCat: DetailedAcademicCategory) => {
-                      try {
-                        const existingCls = previewRecord.classification;
-                        const updated = archiveRepository.updateAcademicDocumentDetails(
-                          currentUser,
-                          previewRecord.id,
-                          {
-                            category: mapDetailedToLegacyCategory(nextCat, previewRecord.diagrams.length > 0),
-                            classification: existingCls
-                              ? {
-                                  ...existingCls,
-                                  primaryCategory: nextCat,
-                                  primaryLabel: nextCat.replace(/_/g, ' '),
-                                  mappedLegacyCategory: mapDetailedToLegacyCategory(
-                                    nextCat,
-                                    previewRecord.diagrams.length > 0
-                                  ),
-                                  overriddenByAdmin: true,
-                                }
-                              : undefined,
-                          }
-                        );
-                        setPreviewRecord(updated);
-                        setNotice(`Updated classification for "${updated.title}" to ${nextCat.replace(/_/g, ' ')}.`);
-                      } catch (err) {
-                        setBannerError(err instanceof Error ? err.message : 'Unable to override classification.');
-                      }
-                    }}
-                  />
-                )}
-
-                {isSuperAdmin && previewRecord.aiFindings && (
-                  <div className="rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] p-3.5 text-xs space-y-1">
-                    <div className="flex items-center gap-1.5 font-bold text-[#1A1B20]">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>
-                        Verification Assessment ({previewRecord.riskLevel.toUpperCase()} risk)
-                      </span>
-                    </div>
-                    <p className="text-[#505460]">{previewRecord.aiFindings.reason}</p>
-                  </div>
                 )}
               </div>
             )}
