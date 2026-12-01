@@ -1078,7 +1078,6 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
         const type: 'embedding' | 'isolated' =
           formula.type === 'embedding' ? 'embedding' : 'isolated';
         if (
-          !formula.latex?.trim() ||
           !box ||
           ![box.x, box.y, box.width, box.height].every((value) => typeof value === 'number' && Number.isFinite(value)) ||
           box.width! <= 0 ||
@@ -1088,7 +1087,7 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
         }
         return [{
           type,
-          latex: formula.latex.trim(),
+          latex: formula.latex?.trim() || '',
           ...(typeof formula.confidence === 'number'
             ? { confidence: Math.max(0, Math.min(1, formula.confidence)) }
             : {}),
