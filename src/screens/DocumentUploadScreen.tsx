@@ -1430,63 +1430,65 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
               </button>
             </div>
 
-            {previewMode === 'optimized' ? (
+            <div className={previewMode === 'optimized' ? 'space-y-5' : 'hidden'}>
               <div className="space-y-5">
-                {previewRecord.pages.length > 0 ? (
-                  previewRecord.pages.map((pg) => {
-                    const source = sanitizeSafeUrl(
-                      pg.originalPageImageUrl || pg.renderedPreviewUrl || previewRecord.optimizedPreviewUrl
-                    );
-                    return source ? (
-                      <div
-                        key={pg.pageNumber}
-                        className="mx-auto max-w-[1200px] bg-white border border-[#D9DCE3] shadow-sm p-2"
-                      >
-                        <img
-                          src={source}
-                          alt={`Original page ${pg.pageNumber}`}
-                          className="w-full h-auto object-contain"
-                        />
-                      </div>
-                    ) : null;
-                  })
-                ) : sanitizeSafeUrl(previewRecord.optimizedPreviewUrl) ? (
-                  <img
-                    src={sanitizeSafeUrl(previewRecord.optimizedPreviewUrl)}
-                    alt={`Original of ${previewRecord.title}`}
-                    className="mx-auto w-full max-w-[1200px] h-auto bg-white border border-[#D9DCE3] shadow-sm"
-                  />
-                ) : (
-                  <p className="text-center text-sm text-[#686C78] py-10">
-                    Original file preview is unavailable.
-                  </p>
-                )}
-              </div>
-            ) : (
+                              {previewRecord.pages.length > 0 ? (
+                                previewRecord.pages.map((pg) => {
+                                  const source = sanitizeSafeUrl(
+                                    pg.originalPageImageUrl || pg.renderedPreviewUrl || previewRecord.optimizedPreviewUrl
+                                  );
+                                  return source ? (
+                                    <div
+                                      key={pg.pageNumber}
+                                      className="mx-auto max-w-[1200px] bg-white border border-[#D9DCE3] shadow-sm p-2"
+                                    >
+                                      <img
+                                        src={source}
+                                        alt={`Original page ${pg.pageNumber}`}
+                                        className="w-full h-auto object-contain"
+                                      />
+                                    </div>
+                                  ) : null;
+                                })
+                              ) : sanitizeSafeUrl(previewRecord.optimizedPreviewUrl) ? (
+                                <img
+                                  src={sanitizeSafeUrl(previewRecord.optimizedPreviewUrl)}
+                                  alt={`Original of ${previewRecord.title}`}
+                                  className="mx-auto w-full max-w-[1200px] h-auto bg-white border border-[#D9DCE3] shadow-sm"
+                                />
+                              ) : (
+                                <p className="text-center text-sm text-[#686C78] py-10">
+                                  Original file preview is unavailable.
+                                </p>
+                              )}
+                            </div>
+            </div>
+            <div className={previewMode === 'extracted' ? 'space-y-6' : 'hidden'}>
               <div className="space-y-6">
-                {previewRecord.pages.length > 0 ? (
-                  previewRecord.pages.map((pg) => (
-                    <EditableDocumentCanvas key={pg.pageNumber} page={pg} />
-                  ))
-                ) : (
-                  <EditableDocumentCanvas
-                    page={{
-                      pageNumber: 1,
-                      text: previewRecord.extractedText,
-                      wordCount: previewRecord.extractedText.split(/\s+/).filter(Boolean).length,
-                      pageWidth: 794,
-                      pageHeight: 1123,
-                      ocrApplied: false,
-                      ocrConfidence: null,
-                      diagrams: previewRecord.diagrams,
-                      tables: previewRecord.tables,
-                      formulas: previewRecord.formulas,
-                      warnings: [],
-                    }}
-                  />
-                )}
-              </div>
-            )}
+                              {previewRecord.pages.length > 0 ? (
+                                previewRecord.pages.map((pg) => (
+                                  <EditableDocumentCanvas key={pg.pageNumber} page={pg} />
+                                ))
+                              ) : (
+                                <EditableDocumentCanvas
+                                  page={{
+                                    pageNumber: 1,
+                                    text: previewRecord.extractedText,
+                                    wordCount: previewRecord.extractedText.split(/\s+/).filter(Boolean).length,
+                                    pageWidth: 794,
+                                    pageHeight: 1123,
+                                    ocrApplied: false,
+                                    ocrConfidence: null,
+                                    diagrams: previewRecord.diagrams,
+                                    tables: previewRecord.tables,
+                                    formulas: previewRecord.formulas,
+                                    warnings: [],
+                                  }}
+                                />
+                              )}
+                            </div>
+                          )}
+            </div>
           </div>
         )}
       </DetailDialog>
