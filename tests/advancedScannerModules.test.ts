@@ -349,6 +349,59 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.ok(formulas.some((f) => f.uncertain === true), 'Malformed formula must be flagged uncertain');
   });
 
+  test('3a1. Full-page formula detection maps source pixels to page coordinates without duplicates', async () => {
+    let detectCalls = 0;
+    let cropRecognitionCalls = 0;
+    const adapter = {
+      name: 'pix2text-test',
+      async recognizeFormulaRegion() {
+        cropRecognitionCalls += 1;
+        return { latex: '', confidence: 0, uncertain: true };
+      },
+      async detectFormulaRegions(input: { gray: Uint8Array; width: number; height: number }) {
+        detectCalls += 1;
+        assert.equal(input.width, 200);
+        assert.equal(input.height, 100);
+        return [{
+          latex: 'E = mc^2',
+          confidence: 0.92,
+          type: 'isolated' as const,
+          bbox: { x: 40, y: 20, width: 60, height: 20 },
+        }];
+      },
+    };
+
+    const formulas = await extractMathFormulasAdvanced({
+      text: 'E = mc^2',
+      pageNumber: 5,
+      adapter,
+      lineBoxes: [{
+        text: 'E = mc^2',
+        confidence: 94,
+        x0: 40,
+        y0: 20,
+        x1: 100,
+        y1: 40,
+      }],
+      pageImage: {
+        gray: new Uint8Array(200 * 100).fill(255),
+        width: 200,
+        height: 100,
+        coordinateWidth: 100,
+        coordinateHeight: 50,
+      },
+    });
+
+    assert.equal(detectCalls, 1);
+    assert.equal(cropRecognitionCalls, 0);
+    assert.equal(formulas.length, 1, 'Detector output must not be duplicated by text parsing');
+    assert.equal(formulas[0].latex, 'E = mc^2');
+    assert.equal(formulas[0].sourceMethod, 'math_adapter');
+    assert.deepEqual(formulas[0].bbox, { x: 20, y: 10, width: 30, height: 10 });
+    assert.equal(formulas[0].confidence, 0.92);
+    assert.equal(formulas[0].uncertain, false);
+  });
+
   test('3a2. Formula boxes can be rebuilt from word coordinates when line boxes are missing', async () => {
     const formulas = await extractMathFormulasAdvanced({
       text: 'Solve x = 2',
