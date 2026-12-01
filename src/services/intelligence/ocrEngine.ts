@@ -1747,42 +1747,60 @@ export async function recognizeWithTesseractPool(
     }
   }
 
-  // Pass 3: Alternate preprocessing strategy if still weak (Soft Sauvola vs Clean Contrast)
-  if (
+  // Pass 3: confidence-selected local preprocessing candidates. Existing output is retained unless a contender scores higher.
+  const prepQuality = basePrep?.qualityMetrics;
+  const shouldExplorePreprocessing =
     !input.skipPreprocessing &&
-    basePrep &&
-    ((bestScore.validWords < 16 && countMathLikeLines(best.text) === 0) ||
-      (bestScore.validWords < 45 && bestScore.score < 48)) &&
-    !input.signal?.aborted
-  ) {
-    const altStrategy: PreprocessingStrategy =
-      basePrep.strategy === 'soft_sauvola_enhanced' ? 'clean_digital' : 'soft_sauvola_enhanced';
-    try {
-      const altPrep = await preprocessImageForOcr({
-        bytes: input.bytes,
-        imageDataUrl: input.imageDataUrl,
-        mimeType: input.mimeType,
-        strategyOverride: altStrategy,
-      });
-      if (!isOcrInputTooSmall(altPrep.width, altPrep.height)) {
+    Boolean(basePrep) &&
+    !input.signal?.aborted &&
+    (
+      (bestScore.validWords < 16 && countMathLikeLines(best.text) === 0) ||
+      (bestScore.validWords < 45 && bestScore.score < 48) ||
+      bestScore.score < 76 ||
+      Boolean(prepQuality?.isUnevenLighting || prepQuality?.hasStrongShadows ||
+        prepQuality?.isBlurry || prepQuality?.isLowResolution ||
+        prepQuality?.isFadedPrinting || prepQuality?.hasFoldLinesOrCreases)
+    );
+  if (shouldExplorePreprocessing && basePrep) {
+    const candidates: PreprocessingStrategy[] = [];
+    if (prepQuality?.isUnevenLighting || prepQuality?.hasStrongShadows || prepQuality?.hasFoldLinesOrCreases) {
+      candidates.push('adaptive_wolf');
+    }
+    if (prepQuality?.isFadedPrinting || (prepQuality?.contrastSpread ?? 255) < 95) {
+      candidates.push('adaptive_otsu');
+    }
+    candidates.push(
+      basePrep.strategy === 'soft_sauvola_enhanced' ? 'clean_digital' : 'soft_sauvola_enhanced'
+    );
+    for (const candidateStrategy of Array.from(new Set(candidates))) {
+      if (input.signal?.aborted) break;
+      try {
+        const candidatePrep = await preprocessImageForOcr({
+          bytes: input.bytes,
+          imageDataUrl: input.imageDataUrl,
+          mimeType: input.mimeType,
+          strategyOverride: candidateStrategy,
+        });
+        if (isOcrInputTooSmall(candidatePrep.width, candidatePrep.height)) continue;
         passesRun += 1;
-        const pass3 = await runPooledRecognition({
-          source: toWorkerSource(altPrep),
+        const candidate = await runPooledRecognition({
+          source: toWorkerSource(candidatePrep),
           psm: PSM.AUTO,
           lang: activeRecognitionLang,
           signal: input.signal,
           timeoutMs,
         });
-        const pass3Score = scoreOcrCandidate(pass3.text, pass3.confidence);
-        if (pass3Score.score > bestScore.score + 4) {
-          best = pass3;
-          bestScore = pass3Score;
-          basePrep = altPrep;
-          bestPsm = `PSM.AUTO(${altStrategy})`;
+        const candidateScore = scoreOcrCandidate(candidate.text, candidate.confidence);
+        if (candidateScore.score > bestScore.score + 2) {
+          best = candidate;
+          bestScore = candidateScore;
+          basePrep = candidatePrep;
+          bestPsm = `PSM.AUTO(${candidateStrategy})`;
         }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') throw err;
+        // Keep earlier candidate if one local preprocessing strategy errors.
       }
-    } catch {
-      // Keep earlier candidate if alternate pass errors
     }
   }
 

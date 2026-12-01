@@ -77,6 +77,41 @@ describe('Advanced Academic Document Scanning Modules', () => {
     );
   });
 
+  test('1a. Otsu and Wolf local thresholding preserve dimensions, source pixels and foreground/background separation', async () => {
+    const width = 240, height = 160;
+    const gray = new Uint8Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const background = Math.round(245 - (x / width) * 90 - (y / height) * 35);
+        const ink = (y > 42 && y < 56 && x > 28 && x < 210) ||
+          (y > 88 && y < 103 && x > 45 && x < 190);
+        gray[y * width + x] = ink ? Math.max(35, background - 150) : background;
+      }
+    }
+    const original = gray.slice();
+    const { applyOtsuBinarization, applyWolfBinarization } =
+      await import('../src/services/intelligence/imagePreprocessor.ts');
+    const otsu = applyOtsuBinarization(gray, width, height);
+    const wolf = applyWolfBinarization(gray, width, height);
+    assert.equal(otsu.length, width * height);
+    assert.equal(wolf.length, width * height);
+    assert.deepEqual(gray, original, 'threshold contenders must not mutate input pixels');
+    assert.ok(otsu.some((v) => v === 0) && otsu.some((v) => v === 255));
+    assert.ok(wolf.some((v) => v < 80) && wolf.some((v) => v > 220));
+    const otsuPrep = await preprocessImageForOcr({
+      bytes: await svgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160"><rect width="240" height="160" fill="#eee"/><text x="20" y="85" font-size="40" fill="#222">CSC 304</text></svg>'),
+      mimeType: 'image/png',
+      strategyOverride: 'adaptive_otsu',
+    });
+    const wolfPrep = await preprocessImageForOcr({
+      bytes: await svgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160"><rect width="240" height="160" fill="#eee"/><text x="20" y="85" font-size="40" fill="#222">CSC 304</text></svg>'),
+      mimeType: 'image/png',
+      strategyOverride: 'adaptive_wolf',
+    });
+    assert.ok(otsuPrep.appliedSteps.includes('otsu_global_binarization'));
+    assert.ok(wolfPrep.appliedSteps.includes('wolf_local_binarization'));
+  });
+
   test('2. Advanced Table Recognition handles visual bordered grids, DOCX merged spans, empty cells, multi-page linking, MD & JSON export', async () => {
     // 2a. Raster bordered table with explicit grid lines + wordBoxes
     const w = 700;

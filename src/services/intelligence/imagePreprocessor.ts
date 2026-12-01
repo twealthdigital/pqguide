@@ -4,7 +4,9 @@ import type { PageImageQualityMetrics, PageShapeElement } from '../../core/types
 export type PreprocessingStrategy =
   | 'clean_digital'
   | 'soft_sauvola_enhanced'
-  | 'deblur_contrast';
+  | 'deblur_contrast'
+  | 'adaptive_otsu'
+  | 'adaptive_wolf';
 
 export interface ImageQualityAnalysis extends PageImageQualityMetrics {
   width: number;
@@ -1796,6 +1798,117 @@ export function normalizeShadowIllumination(
   return out;
 }
 
+
+/** Global Otsu thresholding contender. Kept as a separate OCR candidate, never forced on every page. */
+export function applyOtsuBinarization(gray: Uint8Array, width: number, height: number): Uint8Array {
+  if (width < 1 || height < 1 || gray.length < width * height) return gray.slice();
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < width * height; i += 1) hist[gray[i]] += 1;
+  const total = width * height;
+  let sumAll = 0;
+  for (let t = 0; t < 256; t += 1) sumAll += t * hist[t];
+  let backgroundWeight = 0;
+  let backgroundSum = 0;
+  let bestVariance = -1;
+  let threshold = 127;
+  for (let t = 0; t < 256; t += 1) {
+    backgroundWeight += hist[t];
+    if (backgroundWeight === 0) continue;
+    const foregroundWeight = total - backgroundWeight;
+    if (foregroundWeight === 0) break;
+    backgroundSum += t * hist[t];
+    const meanBackground = backgroundSum / backgroundWeight;
+    const meanForeground = (sumAll - backgroundSum) / foregroundWeight;
+    const delta = meanBackground - meanForeground;
+    const variance = backgroundWeight * foregroundWeight * delta * delta;
+    if (variance > bestVariance) {
+      bestVariance = variance;
+      threshold = t;
+    }
+  }
+  const out = new Uint8Array(width * height);
+  for (let i = 0; i < out.length; i += 1) out[i] = gray[i] >= threshold ? 255 : 0;
+  return out;
+}
+
+/**
+ * Wolf local thresholding using low-memory tile statistics and bilinear interpolation.
+ * A soft transition band preserves anti-aliased thin strokes better than hard local cuts.
+ */
+export function applyWolfBinarization(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  options?: { cellSize?: number; k?: number; transition?: number }
+): Uint8Array {
+  if (width < 16 || height < 16 || gray.length < width * height) return gray.slice();
+  const cell = Math.max(12, options?.cellSize ?? Math.round(Math.min(width, height) / 32));
+  const gw = Math.max(2, Math.ceil(width / cell));
+  const gh = Math.max(2, Math.ceil(height / cell));
+  const meanGrid = new Float32Array(gw * gh);
+  const stdGrid = new Float32Array(gw * gh);
+  const hist = new Uint32Array(256);
+  let globalMin = 255;
+  for (let i = 0; i < width * height; i += 2) {
+    const v = gray[i];
+    hist[v] += 1;
+  }
+  const sampleCount = hist.reduce((sum, n) => sum + n, 0);
+  const minTarget = Math.max(1, Math.floor(sampleCount * 0.02));
+  let cumulative = 0;
+  for (let v = 0; v < 256; v += 1) {
+    cumulative += hist[v];
+    if (cumulative >= minTarget) { globalMin = v; break; }
+  }
+  let maxStd = 1;
+  for (let gy = 0; gy < gh; gy += 1) {
+    const y0 = gy * cell, y1 = Math.min(height, y0 + cell);
+    for (let gx = 0; gx < gw; gx += 1) {
+      const x0 = gx * cell, x1 = Math.min(width, x0 + cell);
+      let sum = 0, sum2 = 0, count = 0;
+      for (let y = y0; y < y1; y += 2) {
+        const off = y * width;
+        for (let x = x0; x < x1; x += 2) {
+          const value = gray[off + x];
+          sum += value; sum2 += value * value; count += 1;
+        }
+      }
+      const n = Math.max(1, count);
+      const mean = sum / n;
+      const variance = Math.max(0, sum2 / n - mean * mean);
+      const std = Math.sqrt(variance);
+      const idx = gy * gw + gx;
+      meanGrid[idx] = mean;
+      stdGrid[idx] = std;
+      maxStd = Math.max(maxStd, std);
+    }
+  }
+  const k = options?.k ?? 0.5;
+  const transition = Math.max(1, options?.transition ?? 7);
+  const sampleGrid = (grid: Float32Array, x: number, y: number): number => {
+    const fx = Math.max(0, Math.min(gw - 1, x / cell - 0.5));
+    const fy = Math.max(0, Math.min(gh - 1, y / cell - 0.5));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const x1 = Math.min(gw - 1, x0 + 1), y1 = Math.min(gh - 1, y0 + 1);
+    const tx = fx - x0, ty = fy - y0;
+    const a = grid[y0 * gw + x0] * (1 - tx) + grid[y0 * gw + x1] * tx;
+    const b = grid[y1 * gw + x0] * (1 - tx) + grid[y1 * gw + x1] * tx;
+    return a * (1 - ty) + b * ty;
+  };
+  const out = new Uint8Array(width * height);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const mean = sampleGrid(meanGrid, x, y);
+      const std = sampleGrid(stdGrid, x, y);
+      const threshold = mean + k * (std / maxStd - 1) * (mean - globalMin);
+      const delta = gray[row + x] - threshold;
+      out[row + x] = delta >= transition ? 255 : delta <= -transition ? 0 : Math.round(127.5 + (delta * 127.5) / transition);
+    }
+  }
+  return out;
+}
+
 export function selectPreprocessingStrategy(
   quality: ImageQualityAnalysis,
   override?: PreprocessingStrategy
@@ -2634,6 +2747,14 @@ export async function preprocessImageForOcr(input: {
     appliedSteps.push('strong_unsharp_deblur');
     ocrGray = applyPercentileContrastStretch(deblurred, 0.015, 0.96);
     appliedSteps.push('adaptive_contrast_stretch');
+    previewGray = ocrGray;
+  } else if (strategy === 'adaptive_otsu') {
+    ocrGray = applyOtsuBinarization(gray, width, height);
+    appliedSteps.push('otsu_global_binarization');
+    previewGray = ocrGray;
+  } else if (strategy === 'adaptive_wolf') {
+    ocrGray = applyWolfBinarization(gray, width, height);
+    appliedSteps.push('wolf_local_binarization');
     previewGray = ocrGray;
   } else {
     ocrGray = applyPercentileContrastStretch(gray, 0.005, 0.98);
