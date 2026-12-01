@@ -57,6 +57,26 @@ const GREEK_TO_LATEX: Array<[RegExp, string]> = [
   [/√([A-Za-z0-9]+)/g, '\\sqrt{$1}'],
 ];
 
+const VULGAR_FRACTION_TO_LATEX: Record<string, string> = {
+  '½': '\\frac{1}{2}',
+  '⅓': '\\frac{1}{3}',
+  '⅔': '\\frac{2}{3}',
+  '¼': '\\frac{1}{4}',
+  '¾': '\\frac{3}{4}',
+  '⅕': '\\frac{1}{5}',
+  '⅖': '\\frac{2}{5}',
+  '⅗': '\\frac{3}{5}',
+  '⅘': '\\frac{4}{5}',
+  '⅙': '\\frac{1}{6}',
+  '⅚': '\\frac{5}{6}',
+  '⅛': '\\frac{1}{8}',
+  '⅜': '\\frac{3}{8}',
+  '⅝': '\\frac{5}{8}',
+  '⅞': '\\frac{7}{8}',
+  '⅑': '\\frac{1}{9}',
+  '⅒': '\\frac{1}{10}',
+};
+
 const SUPERSCRIPT_MAP: Record<string, string> = {
   '⁰': '0',
   '¹': '1',
@@ -138,7 +158,8 @@ export function classifyMathKind(raw: string, latex: string): MathExpressionKind
 }
 
 export function convertRawEquationToLatex(raw: string): string {
-  let expr = raw.trim();
+  let expr = raw.trim().replace(/\u2044/g, '/');
+  expr = expr.replace(/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/g, (glyph) => VULGAR_FRACTION_TO_LATEX[glyph] ?? glyph);
   expr = replaceUnicodeSupSub(expr);
 
   // Nested or bracketed matrix syntax [[a, b], [c, d]]
@@ -173,6 +194,10 @@ export function convertRawEquationToLatex(raw: string): string {
     }
   );
 
+  // One-sided grouped fractions: (a + b)/c and a/(b + c)
+  expr = expr.replace(/\(([^()\n]{1,48})\)\s*\/\s*([A-Za-z0-9]+)\b/g, '\\frac{$1}{$2}');
+  expr = expr.replace(/\b([A-Za-z0-9]+)\s*\/\s*\(([^()\n]{1,48})\)/g, '\\frac{$1}{$2}');
+
   // sqrt(...) -> \sqrt{...}
   expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
 
@@ -192,11 +217,21 @@ export function convertRawEquationToLatex(raw: string): string {
  * Reconstructs 2D spatial mathematical layout (superscripts, subscripts, and stacked fractions)
  * directly from OCR word bounding boxes so x^2 or stacked a/b is not blindly flattened.
  */
+function hasFractionSyntax(line: string): boolean {
+  if (/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(line)) return true;
+  const candidate = line.replace(/\u2044/g, '/').trim()
+    .replace(/\b\d{4}\s*\/\s*\d{4}\b/g, ' ')
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+    .replace(/\b[A-Z]{2,8}\s*\/\s*\d{2,6}\b/gi, ' ');
+  const operand = '(?:\\([^()\\n]{1,40}\\)|[A-Za-z][A-Za-z0-9_]{0,3}|\\d+(?:\\.\\d+)?)';
+  return new RegExp('(?<![A-Za-z0-9_])' + operand + '\\s*\\/\\s*' + operand + '(?![A-Za-z0-9_])').test(candidate);
+}
+
 function extract2DMathFromWordBoxes(
   wordBoxes: OcrWordBox[],
   pageNumber: number
 ): ExtractedFormula[] {
-  if (!wordBoxes || wordBoxes.length < 3) return [];
+  if (!wordBoxes || wordBoxes.length < 2) return [];
 
   // Group words into horizontal bands
   const sorted = [...wordBoxes].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
@@ -253,6 +288,19 @@ function extract2DMathFromWordBoxes(
 
   const formulas: ExtractedFormula[] = [];
   let seq = 1;
+  const isMathFractionComponent = (value: string): boolean => {
+    const compact = value.replace(/\s+/g, '');
+    if (
+      !compact ||
+      compact.length > 24 ||
+      !/^[A-Za-z0-9α-ωΑ-Ω⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉+\-*/()^_=]+$/.test(compact)
+    ) {
+      return false;
+    }
+    if (/^[A-Za-z]{3,}$/.test(compact)) return false;
+    return /\d|^[A-Za-z]{1,2}$|[+\-*/^_=()]/.test(compact);
+  };
+
 
   // 1. Check pairs of vertically adjacent short bands for stacked fractions (numerator above denominator)
   for (let i = 0; i + 1 < bands.length; i += 1) {
@@ -279,12 +327,8 @@ function extract2DMathFromWordBoxes(
       overlapX / minWidth >= 0.45 &&
       vertGap >= 1 &&
       vertGap <= avgH * 1.3 &&
-      topStr.length <= 24 &&
-      botStr.length <= 24 &&
-      /[A-Za-z0-9]/.test(topStr) &&
-      /[A-Za-z0-9]/.test(botStr) &&
-      (/^[A-Za-z0-9+\-*/()]+$/.test(topStr.replace(/\s+/g, '')) ||
-        /^[A-Za-z0-9+\-*/()]+$/.test(botStr.replace(/\s+/g, '')))
+      isMathFractionComponent(topStr) &&
+      isMathFractionComponent(botStr)
     ) {
       const meanConf =
         [...topBand, ...botBand].reduce((s, w) => s + w.confidence, 0) /
@@ -430,7 +474,7 @@ export async function extractMathFormulasAdvanced(
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || line.length < 3) continue;
+    if (!line || (line.length < 3 && !/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(line))) continue;
     // Skip ordinary non-equation headings/question stems unless they embed clear equations
     if (/^(table|figure|section|instructions?|department|university)\b/i.test(line)) {
       continue;
@@ -461,8 +505,9 @@ export async function extractMathFormulasAdvanced(
     }
 
     const hasMathOperator =
-      /[=<>≤≥≠≈∑∫√∂∇±×÷∞α-ωΑ-Ω⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]/.test(line) ||
-      /\bsqrt\s*\(|\[\[.+,.+\]\]|\b10\^[+-]?\d+|\b[a-zA-Z]\^[0-9a-zA-Z({]/.test(line);
+      /[=<>≤≥≠≈∑∫√∂∇±×÷∞α-ωΑ-Ω⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(line) ||
+      /\bsqrt\s*\(|\[\[.+,.+\]\]|\b10\^[+-]?\d+|\b[a-zA-Z]\^[0-9a-zA-Z({]/.test(line) ||
+      hasFractionSyntax(line);
 
     if (!hasMathOperator) continue;
 
@@ -475,10 +520,13 @@ export async function extractMathFormulasAdvanced(
 
     // Extract clean equation segment if line begins with "Q1. Solve:" or "(a) Find x if ..."
     const cleanExpr = line
-      .replace(/^(?:\(?\d+[.)]?|\([a-z]\)|solve|evaluate|simplify|integrate|differentiate|find|prove\s+that)\s*[:\-]?\s*/i, '')
+      .replace(/^(?:\(?\d+[.)]?(?!\s*\/)|\([a-z]\)|solve|evaluate|simplify|integrate|differentiate|find|prove\s+that)\s*[:\-]?\s*/i, '')
       .trim();
 
-    if (cleanExpr.length < 3 || !/[0-9A-Za-zα-ωΑ-Ω]/.test(cleanExpr)) continue;
+    if (
+      (cleanExpr.length < 3 && !/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(cleanExpr)) ||
+      !/[0-9A-Za-zα-ωΑ-Ω½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(cleanExpr)
+    ) continue;
 
     let latex = convertRawEquationToLatex(cleanExpr);
     let sourceMethod: ExtractedFormula['sourceMethod'] = 'text_regex';
@@ -547,7 +595,9 @@ export function injectInlineLatexIntoText(line: string): string {
   }
 
   // Split around math-rich tokens/segments and wrap cleanly
-  let out = line;
+  let out = line
+    .replace(/\u2044/g, '/')
+    .replace(/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/g, (glyph) => '$' + convertRawEquationToLatex(glyph) + '$');
 
   // 1) Convert Unicode sup/sub tokens like x², H₂O, 10⁻³ or caret tokens like x^2, a^(n+1), H_2O
   out = out.replace(
@@ -566,6 +616,11 @@ export function injectInlineLatexIntoText(line: string): string {
       s = s.replace(/(√\([^)]+\)|√[A-Za-z0-9]+)/g, (m) => `$${convertRawEquationToLatex(m)}$`);
       // Explicit algebraic fraction (num)/(den)
       s = s.replace(/\(([^()]{1,32})\)\s*\/\s*\(([^()]{1,32})\)/g, (m) => `$${convertRawEquationToLatex(m)}$`);
+      // Simple inline fractions such as 1/2 or x/y; longer IDs and dates stay plain text.
+      s = s.replace(
+        /(?<![A-Za-z0-9_/])((?:\d{1,3}(?:\.\d+)?|[A-Za-z]))\s*\/\s*((?:\d{1,3}(?:\.\d+)?|[A-Za-z]))(?![A-Za-z0-9_/])/g,
+        (m) => '$' + convertRawEquationToLatex(m) + '$'
+      );
       // Integrals / summations / Greek math symbols with adjacent variables
       s = s.replace(
         /([∑∫∂∇±×÷≤≥≠≈α-ωΑ-Ω](?:\s*[A-Za-z0-9_^{}()+\-*/=,.]+){0,4})/g,
