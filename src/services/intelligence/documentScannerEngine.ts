@@ -1701,6 +1701,9 @@ function toExtractedWordBoxes(
     y1: w.y1,
     lineY0: w.lineY0,
     lineY1: w.lineY1,
+    bold: w.bold,
+    italic: w.italic,
+    pointSize: w.pointSize,
     bbox: {
       x: w.x0,
       y: w.y0,
