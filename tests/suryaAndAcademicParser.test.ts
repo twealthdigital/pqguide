@@ -448,6 +448,9 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
     console.info(
       `[OCR Benchmark] Yoruba automatic route: CER=${(automaticYorMetrics.cer * 100).toFixed(2)}% Text="${automaticYorOcr.text.replace(/\n/g, ' ')}" PSM=${automaticYorOcr.psmUsed}`
     );
+    assert.equal(automaticYorOcr.psmUsed, 'PSM.AUTO(yor)', 'Yoruba text should automatically switch from English to the dedicated Yoruba model');
+    assert.ok(automaticYorMetrics.cer < 0.10, `Expected automatic Yoruba routing CER < 10%, got ${(automaticYorMetrics.cer * 100).toFixed(2)}%`);
+    assert.ok(automaticYorMetrics.cer < yorMetrics.cer, 'Automatic Yoruba routing should outperform the English+Yoruba baseline');
     console.info(
       `[OCR Benchmark] Yoruba (selected ${selectedYorLanguage}): CER=${(yorOnlyMetrics.cer * 100).toFixed(2)}% WER=${(yorOnlyMetrics.wer * 100).toFixed(2)}% Text="${yorOnlyOcr.text.replace(/\n/g, ' ')}"`
     );
