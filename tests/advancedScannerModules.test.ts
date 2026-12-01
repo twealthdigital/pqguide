@@ -266,6 +266,787 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.ok(inline.includes('$\\frac{1}{2}$'));
     assert.equal(inline.includes('\\frac{CSC'), false);
     assert.equal(inline.includes('\\frac{2024'), false);
+
+    const unicodeFractions = await extractMathFormulasAdvanced({
+      text: '½\\n⅓',
+      pageNumber: 5,
+    });
+    assert.ok(unicodeFractions.some((f) => f.latex === '\\frac{1}{2}'));
+    assert.ok(unicodeFractions.some((f) => f.latex === '\\frac{1}{3}'));
+    const unicodeInline = injectInlineLatexIntoText('Use ½ and ⅝ of the amount.');
+    assert.ok(unicodeInline.includes('$\\frac{1}{2} recognises concise equation-heavy output', () => {
+    const math = scoreOcrCandidate('1/2 + 3/4 = 5/4', 92);
+    const noise = scoreOcrCandidate('~~~ | | ###', 99);
+    assert.ok(math.score >= 55, `Expected a strong math candidate score, got ${math.score}`);
+    assert.ok(math.score > noise.score, 'Mathematical content must outrank punctuation noise');
+    assert.ok(math.validWords >= 2, 'Equation operands count as readable recognition signal');
+  });
+
+  test('4. Diagram & Graph Recognition covers all 12 semantic classes, extracts nodes/edges/measurements & retains original crop', async () => {
+    const flowchartType = classifyDiagramTypeFromSignals({
+      joinedLabels: 'Flowchart: Start -> Process -> Decision -> End',
+      rectCount: 2,
+      diamondCount: 1,
+      circleCount: 0,
+      triangleCount: 0,
+      dashedCount: 0,
+      directedCount: 2,
+      axisAlignedCount: 6,
+      totalPaths: 8,
+    });
+    assert.equal(flowchartType, 'flowchart');
+
+    const circuitType = classifyDiagramTypeFromSignals({
+      joinedLabels: 'Series Circuit Diagram: V = 12V, R1 = 4 ohm, I = 3A',
+      rectCount: 2,
+      diamondCount: 0,
+      circleCount: 1,
+      triangleCount: 0,
+      dashedCount: 0,
+      directedCount: 1,
+      axisAlignedCount: 5,
+      totalPaths: 6,
+    });
+    assert.equal(circuitType, 'circuit');
+
+    const w = 640;
+    const h = 420;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <rect x="60" y="140" width="130" height="80" fill="none" stroke="#111" stroke-width="4"/>
+      <line x1="190" y1="180" x2="360" y2="180" stroke="#111" stroke-width="4"/>
+      <rect x="360" y="140" width="150" height="80" fill="none" stroke="#111" stroke-width="4"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const diagrams = await extractRasterDiagramsFromGrayscale({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'Flowchart node process 12V 5cm',
+      wordBoxes: [
+        { text: 'Start', x0: 90, y0: 165, x1: 150, y1: 190 },
+        { text: '5cm', x0: 250, y0: 150, x1: 295, y1: 170 },
+        { text: 'End', x0: 410, y0: 165, x1: 460, y1: 190 },
+      ],
+    });
+
+    assert.ok(diagrams.length >= 1);
+    const fig = diagrams[0];
+    assert.ok(fig.originalCropDataUrl?.startsWith('data:image/png;base64,'));
+    assert.ok(fig.dataUrl?.startsWith('data:image/png;base64,'));
+    assert.ok(fig.extractedMeasurements?.includes('5cm'));
+    assert.ok(fig.diagramType);
+  });
+
+  test('5. OMR Recognition accurately classifies answered, unanswered & multiple-shaded bubbles without auto-grading', async () => {
+    // 5 rows x 4 columns (A B C D):
+    // Row 1: B filled; Row 2: A filled; Row 3: all blank; Row 4: A + C both filled; Row 5: D filled
+    const w = 600;
+    const h = 480;
+    const filled = [
+      [false, true, false, false],
+      [true, false, false, false],
+      [false, false, false, false],
+      [true, false, true, false],
+      [false, false, false, true],
+    ];
+    let circles = '';
+    for (let r = 0; r < 5; r += 1) {
+      const cy = 90 + r * 68;
+      for (let c = 0; c < 4; c += 1) {
+        const cx = 140 + c * 90;
+        circles += filled[r][c]
+          ? `<circle cx="${cx}" cy="${cy}" r="14" fill="#111111" stroke="#111111" stroke-width="2.5"/>`
+          : `<circle cx="${cx}" cy="${cy}" r="14" fill="#ffffff" stroke="#111111" stroke-width="2.5"/>`;
+      }
+    }
+    const png = await svgToPng(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#ffffff"/>${circles}</svg>`
+    );
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const omr = scanOmrSheet({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'ANSWER SHEET A B C D',
+      template: { templateId: 'standard_4opt_abcd', name: '4-Opt', options: ['A', 'B', 'C', 'D'] },
+    });
+
+    assert.equal(omr.detected, true);
+    assert.equal(omr.needsAdminReview, true);
+    assert.equal(omr.questions.length, 5);
+    assert.deepEqual(omr.questions[0].selectedOptions, ['B']);
+    assert.deepEqual(omr.questions[1].selectedOptions, ['A']);
+    assert.equal(omr.questions[2].status, 'unanswered');
+    assert.equal(omr.questions[3].status, 'multiple_selected');
+    assert.deepEqual(omr.questions[3].selectedOptions, ['A', 'C']);
+    assert.deepEqual(omr.questions[4].selectedOptions, ['D']);
+  });
+
+  test('6. Form & Checkbox Recognition extracts checked/unchecked boxes & incomplete text fields', async () => {
+    const w = 640;
+    const h = 320;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <rect x="60" y="60" width="24" height="24" fill="#111111" stroke="#111111" stroke-width="3"/>
+      <rect x="60" y="130" width="24" height="24" fill="#ffffff" stroke="#111111" stroke-width="3"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const form = recognizeFormFields({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'Student Name: Ada Lovelace\nDepartment: ______',
+      wordBoxes: [
+        { text: 'Agreed', confidence: 95, x0: 95, y0: 62, x1: 165, y1: 84, lineY0: 62, lineY1: 84 },
+        { text: 'Exempt', confidence: 95, x0: 95, y0: 132, x1: 165, y1: 154, lineY0: 132, lineY1: 154 },
+      ],
+    });
+
+    assert.equal(form.detected, true);
+    assert.ok(form.fields.some((f) => f.kind === 'checkbox' && f.checked === true));
+    assert.ok(form.fields.some((f) => f.kind === 'checkbox' && f.checked === false));
+    assert.ok(form.fields.some((f) => f.kind === 'text_field' && f.label.includes('Department') && f.status === 'unfilled'));
+    assert.equal(form.isIncompleteForm, true);
+  });
+
+  test('7. Barcode & QR Recognition decodes rotated QR codes, enforces safe payload URLs & flags unreadable bars', async () => {
+    const qrDataUrl = await QRCode.toDataURL('https://pqguide.edu/verify/CSC301', {
+      width: 220,
+      margin: 2,
+    });
+    const qrBuf = Buffer.from(qrDataUrl.split(',')[1], 'base64');
+    // Rotate 90 degrees before decoding to verify multi-angle decoding!
+    const rotatedPng = new Uint8Array(await sharp(qrBuf).rotate(90).png().toBuffer());
+    const decoded = await decodeBytesToRgbaAndGray(rotatedPng, 'image/png');
+
+    const matches = scanBarcodesAndQrFromBuffer({
+      rgba: decoded.rgba,
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+    });
+    assert.ok(matches.some((m) => m.payload === 'https://pqguide.edu/verify/CSC301' && m.isSafeUrl === true));
+    assert.equal(isSafeBarcodePayload('javascript:alert(1)'), false);
+    assert.equal(isSafeBarcodePayload('http://insecure.example.com'), false);
+    assert.equal(isSafeBarcodePayload('https://university.edu.ng/doc'), true);
+  });
+
+  test('8. Handwriting HTR reports missing dedicated neural weights honestly and supports pluggable HTR adapter', async () => {
+    // Draw varied stroke blobs representing cursive handwriting band
+    const w = 640;
+    const h = 240;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <path d="M50 110 C 70 70, 95 140, 120 95 S 160 130, 195 90 C 225 75, 250 135, 290 100" fill="none" stroke="#111" stroke-width="5"/>
+      <path d="M310 105 C 330 65, 360 140, 390 92 S 430 135, 470 98" fill="none" stroke="#111" stroke-width="4"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+
+    // Without external HTR adapter -> honest model_unavailable_partial & [unreadable handwriting]
+    const nativeRes = await analyzeHandwritingRegions({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'x? ~',
+      ocrConfidence: 32,
+      isScannedOrRaster: true,
+    });
+    assert.equal(nativeRes.detected, true);
+    assert.equal(nativeRes.engineStatus, 'model_unavailable_partial');
+    assert.ok(nativeRes.missingModelNote?.includes('TrOCR') || nativeRes.missingModelNote?.includes('HTR'));
+
+    // With custom HTR adapter -> executes cleanly and surfaces uncertain words
+    const mockAdapter: HandwritingEngineAdapter = {
+      name: 'LocalTrOCR',
+      async recognizeRegion() {
+        return {
+          text: 'The energy is conserved [uncertain]',
+          confidence: 78,
+          uncertainWords: ['[uncertain]'],
+          unreadable: false,
+        };
+      },
+    };
+    const adaptedRes = await analyzeHandwritingRegions({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'The energy is conserved',
+      ocrConfidence: 40,
+      isScannedOrRaster: true,
+      adapter: mockAdapter,
+    });
+    assert.equal(adaptedRes.engineStatus, 'executed');
+    assert.equal(adaptedRes.engineUsed, 'external_htr_adapter');
+    assert.ok(adaptedRes.regions.some((r) => r.extractedText.includes('conserved')));
+  });
+
+  test('9. Signature Presence & Official Stamp Detector identifies red seal & signature stroke without claiming identity verification', async () => {
+    const w = 700;
+    const h = 480;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <circle cx="520" cy="340" r="68" fill="none" stroke="#B91C1C" stroke-width="6"/>
+      <circle cx="520" cy="340" r="52" fill="none" stroke="#B91C1C" stroke-width="3"/>
+      <path d="M90 360 C 120 330, 145 390, 175 345 S 210 385, 250 350" fill="none" stroke="#111111" stroke-width="4"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const result = detectSignaturesAndStamps({
+      rgba: decoded.rgba,
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'Signed by Examiner: _______________\nAPPROVED DEAN',
+      wordBoxes: [
+        { text: 'APPROVED', confidence: 88, x0: 485, y0: 325, x1: 555, y1: 345, lineY0: 325, lineY1: 345 },
+      ],
+    });
+
+    assert.ok(result.signatures.some((s) => s.status === 'present'));
+    assert.ok(result.signatures[0].note.toLowerCase().includes('presence'));
+    assert.ok(result.stamps.some((st) => st.colorTone === 'colored'));
+    assert.ok(result.stamps[0].extractedText?.includes('APPROVED'));
+  });
+
+  test('10. Document Classifier, Page Integrity Audit, Language Detector & 14-Field Metadata Extractor', () => {
+    const examText = [
+      'Federal University of Technology',
+      'Faculty of Computing',
+      'Department of Computer Science',
+      'CSC 301: Data Structures and Algorithms (3 Units)',
+      'First Semester Examination · 2023/2024 Academic Session',
+      'Date: 14th March, 2024 · Time Allowed: 2 Hours · Total Marks: 70',
+      'Instructions: Answer Question 1 and any other THREE questions.',
+      'Examiner: Prof. K. Adeyemi',
+      '1. Define Big-O notation.',
+      '2. Compare B-trees and AVL trees.',
+      'Page 1 of 4',
+    ].join('\n');
+
+    const pages: ExtractedPageContent[] = [
+      {
+        pageNumber: 1,
+        text: examText,
+        wordCount: 80,
+        ocrApplied: false,
+        ocrConfidence: null,
+        diagrams: [],
+        tables: [],
+        formulas: [],
+        warnings: [],
+      },
+      {
+        pageNumber: 2,
+        text: `${examText}\nQuestion 3: Explain Dijkstra algorithm.\nPage 3 of 4`,
+        wordCount: 85,
+        ocrApplied: false,
+        ocrConfidence: null,
+        diagrams: [],
+        tables: [],
+        formulas: [],
+        warnings: [],
+      },
+      {
+        pageNumber: 3,
+        text: `${examText}\nQuestion 3: Explain Dijkstra algorithm.\nPage 2 of 4`,
+        wordCount: 85,
+        ocrApplied: false,
+        ocrConfidence: null,
+        diagrams: [],
+        tables: [],
+        formulas: [],
+        warnings: [],
+      },
+    ];
+
+    const meta = extractAcademicMetadata({ fileName: 'csc301_pq.pdf', pages, extractedText: examText });
+    assert.equal(meta.courseCode.value, 'CSC 301');
+    assert.equal(meta.courseUnit.status, 'extracted');
+    assert.equal(meta.academicSession.value, '2023/2024');
+    assert.equal(meta.examinationDuration.status, 'extracted');
+    assert.equal(meta.totalMarks.status, 'extracted');
+    assert.equal(meta.examinerName.status, 'extracted');
+    assert.ok(meta.institution.value?.includes('University'));
+
+    const cls = classifyAcademicDocument({
+      fileName: 'csc301_past_question.pdf',
+      text: examText,
+      headings: ['CSC 301 Examination'],
+      tables: [],
+      formulas: [],
+      diagrams: [],
+      metadata: meta,
+    });
+    assert.ok(cls.primaryCategory === 'past_question' || cls.primaryCategory === 'examination_paper');
+
+    const integ = inspectDocumentIntegrity({ pages, detectedFormat: 'pdf' });
+    assert.equal(integ.hasDuplicatePages, true);
+    assert.equal(integ.outOfOrderDetected, true);
+    assert.ok(integ.missingPageNumbers.includes(4));
+
+    const lang = analyzeDocumentLanguages('Bonjour les étudiants. Àṣà Yorùbá: ẹọṣń', ['eng']);
+    assert.ok(lang.unsupportedLanguages.length >= 1, 'Missing fra/yor traineddata must be flagged');
+  });
+
+  test('11. Vision AI stays OFF by default, AbortSignal cancels cleanly, and Student role is blocked from scanner internals', async () => {
+    let visionInvoked = false;
+    const spyVision: VisionOcrRunner = async () => {
+      visionInvoked = true;
+      return { ok: true, providerAvailable: true, text: 'should never run', confidenceEstimate: 99, modelUsed: 'blocked' };
+    };
+
+    const bytes = new TextEncoder().encode('CSC 201 Past Question\n1. State Ohm Law.\n2. Calculate V=IR.');
+    const result = await scanSingleAcademicInput(
+      { name: 'csc201.txt', type: 'text/plain', size: bytes.byteLength, bytes },
+      { visionOcrRunner: spyVision }
+    );
+    assert.equal(visionInvoked, false, 'Vision fallback must default to off');
+    assert.ok(result.moduleReports && result.moduleReports.length >= 4);
+
+    // Validation & Role RBAC check
+    const validation = await validateScannedDocument({
+      artifact: result,
+      duplicateLookup: { isDuplicate: false },
+    });
+    assert.ok(validation.deterministicChecks.length >= 4);
+
+    const makeUser = (role: UserRole): AuthenticatedUser => ({
+      id: `u-${role}`,
+      fullName: `Test ${role}`,
+      matricNumber: '2020/0001',
+      faculty: 'Science',
+      department: 'Computer Science',
+      email: `${role}@example.com`,
+      role,
+      status: 'active',
+      isEmailVerified: true,
+      createdAt: new Date(0).toISOString(),
+    });
+    const student = makeUser('student');
+    const schoolAdmin = makeUser('school_admin');
+    const superAdmin = makeUser('super_admin');
+
+    assert.equal(hasPermission(student, 'docs:scan_submit'), false);
+    assert.equal(hasPermission(student, 'docs:review_all'), false);
+    assert.equal(hasPermission(student, 'docs:read_library'), false);
+    assert.equal(hasPermission(schoolAdmin, 'docs:scan_submit'), true);
+    assert.equal(hasPermission(schoolAdmin, 'docs:review_all'), false);
+    assert.equal(hasPermission(superAdmin, 'docs:scan_submit'), true);
+    assert.equal(hasPermission(superAdmin, 'docs:review_all'), true);
+
+    // Cancellation support
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () =>
+        scanSingleAcademicInput(
+          { name: 'aborted.txt', type: 'text/plain', size: bytes.byteLength, bytes },
+          { signal: controller.signal }
+        ),
+      /cancelled/i
+    );
+  });
+});
+));
+    assert.ok(unicodeInline.includes('$\\frac{5}{8} recognises concise equation-heavy output', () => {
+    const math = scoreOcrCandidate('1/2 + 3/4 = 5/4', 92);
+    const noise = scoreOcrCandidate('~~~ | | ###', 99);
+    assert.ok(math.score >= 55, `Expected a strong math candidate score, got ${math.score}`);
+    assert.ok(math.score > noise.score, 'Mathematical content must outrank punctuation noise');
+    assert.ok(math.validWords >= 2, 'Equation operands count as readable recognition signal');
+  });
+
+  test('4. Diagram & Graph Recognition covers all 12 semantic classes, extracts nodes/edges/measurements & retains original crop', async () => {
+    const flowchartType = classifyDiagramTypeFromSignals({
+      joinedLabels: 'Flowchart: Start -> Process -> Decision -> End',
+      rectCount: 2,
+      diamondCount: 1,
+      circleCount: 0,
+      triangleCount: 0,
+      dashedCount: 0,
+      directedCount: 2,
+      axisAlignedCount: 6,
+      totalPaths: 8,
+    });
+    assert.equal(flowchartType, 'flowchart');
+
+    const circuitType = classifyDiagramTypeFromSignals({
+      joinedLabels: 'Series Circuit Diagram: V = 12V, R1 = 4 ohm, I = 3A',
+      rectCount: 2,
+      diamondCount: 0,
+      circleCount: 1,
+      triangleCount: 0,
+      dashedCount: 0,
+      directedCount: 1,
+      axisAlignedCount: 5,
+      totalPaths: 6,
+    });
+    assert.equal(circuitType, 'circuit');
+
+    const w = 640;
+    const h = 420;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <rect x="60" y="140" width="130" height="80" fill="none" stroke="#111" stroke-width="4"/>
+      <line x1="190" y1="180" x2="360" y2="180" stroke="#111" stroke-width="4"/>
+      <rect x="360" y="140" width="150" height="80" fill="none" stroke="#111" stroke-width="4"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const diagrams = await extractRasterDiagramsFromGrayscale({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'Flowchart node process 12V 5cm',
+      wordBoxes: [
+        { text: 'Start', x0: 90, y0: 165, x1: 150, y1: 190 },
+        { text: '5cm', x0: 250, y0: 150, x1: 295, y1: 170 },
+        { text: 'End', x0: 410, y0: 165, x1: 460, y1: 190 },
+      ],
+    });
+
+    assert.ok(diagrams.length >= 1);
+    const fig = diagrams[0];
+    assert.ok(fig.originalCropDataUrl?.startsWith('data:image/png;base64,'));
+    assert.ok(fig.dataUrl?.startsWith('data:image/png;base64,'));
+    assert.ok(fig.extractedMeasurements?.includes('5cm'));
+    assert.ok(fig.diagramType);
+  });
+
+  test('5. OMR Recognition accurately classifies answered, unanswered & multiple-shaded bubbles without auto-grading', async () => {
+    // 5 rows x 4 columns (A B C D):
+    // Row 1: B filled; Row 2: A filled; Row 3: all blank; Row 4: A + C both filled; Row 5: D filled
+    const w = 600;
+    const h = 480;
+    const filled = [
+      [false, true, false, false],
+      [true, false, false, false],
+      [false, false, false, false],
+      [true, false, true, false],
+      [false, false, false, true],
+    ];
+    let circles = '';
+    for (let r = 0; r < 5; r += 1) {
+      const cy = 90 + r * 68;
+      for (let c = 0; c < 4; c += 1) {
+        const cx = 140 + c * 90;
+        circles += filled[r][c]
+          ? `<circle cx="${cx}" cy="${cy}" r="14" fill="#111111" stroke="#111111" stroke-width="2.5"/>`
+          : `<circle cx="${cx}" cy="${cy}" r="14" fill="#ffffff" stroke="#111111" stroke-width="2.5"/>`;
+      }
+    }
+    const png = await svgToPng(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#ffffff"/>${circles}</svg>`
+    );
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const omr = scanOmrSheet({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'ANSWER SHEET A B C D',
+      template: { templateId: 'standard_4opt_abcd', name: '4-Opt', options: ['A', 'B', 'C', 'D'] },
+    });
+
+    assert.equal(omr.detected, true);
+    assert.equal(omr.needsAdminReview, true);
+    assert.equal(omr.questions.length, 5);
+    assert.deepEqual(omr.questions[0].selectedOptions, ['B']);
+    assert.deepEqual(omr.questions[1].selectedOptions, ['A']);
+    assert.equal(omr.questions[2].status, 'unanswered');
+    assert.equal(omr.questions[3].status, 'multiple_selected');
+    assert.deepEqual(omr.questions[3].selectedOptions, ['A', 'C']);
+    assert.deepEqual(omr.questions[4].selectedOptions, ['D']);
+  });
+
+  test('6. Form & Checkbox Recognition extracts checked/unchecked boxes & incomplete text fields', async () => {
+    const w = 640;
+    const h = 320;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <rect x="60" y="60" width="24" height="24" fill="#111111" stroke="#111111" stroke-width="3"/>
+      <rect x="60" y="130" width="24" height="24" fill="#ffffff" stroke="#111111" stroke-width="3"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const form = recognizeFormFields({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'Student Name: Ada Lovelace\nDepartment: ______',
+      wordBoxes: [
+        { text: 'Agreed', confidence: 95, x0: 95, y0: 62, x1: 165, y1: 84, lineY0: 62, lineY1: 84 },
+        { text: 'Exempt', confidence: 95, x0: 95, y0: 132, x1: 165, y1: 154, lineY0: 132, lineY1: 154 },
+      ],
+    });
+
+    assert.equal(form.detected, true);
+    assert.ok(form.fields.some((f) => f.kind === 'checkbox' && f.checked === true));
+    assert.ok(form.fields.some((f) => f.kind === 'checkbox' && f.checked === false));
+    assert.ok(form.fields.some((f) => f.kind === 'text_field' && f.label.includes('Department') && f.status === 'unfilled'));
+    assert.equal(form.isIncompleteForm, true);
+  });
+
+  test('7. Barcode & QR Recognition decodes rotated QR codes, enforces safe payload URLs & flags unreadable bars', async () => {
+    const qrDataUrl = await QRCode.toDataURL('https://pqguide.edu/verify/CSC301', {
+      width: 220,
+      margin: 2,
+    });
+    const qrBuf = Buffer.from(qrDataUrl.split(',')[1], 'base64');
+    // Rotate 90 degrees before decoding to verify multi-angle decoding!
+    const rotatedPng = new Uint8Array(await sharp(qrBuf).rotate(90).png().toBuffer());
+    const decoded = await decodeBytesToRgbaAndGray(rotatedPng, 'image/png');
+
+    const matches = scanBarcodesAndQrFromBuffer({
+      rgba: decoded.rgba,
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+    });
+    assert.ok(matches.some((m) => m.payload === 'https://pqguide.edu/verify/CSC301' && m.isSafeUrl === true));
+    assert.equal(isSafeBarcodePayload('javascript:alert(1)'), false);
+    assert.equal(isSafeBarcodePayload('http://insecure.example.com'), false);
+    assert.equal(isSafeBarcodePayload('https://university.edu.ng/doc'), true);
+  });
+
+  test('8. Handwriting HTR reports missing dedicated neural weights honestly and supports pluggable HTR adapter', async () => {
+    // Draw varied stroke blobs representing cursive handwriting band
+    const w = 640;
+    const h = 240;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <path d="M50 110 C 70 70, 95 140, 120 95 S 160 130, 195 90 C 225 75, 250 135, 290 100" fill="none" stroke="#111" stroke-width="5"/>
+      <path d="M310 105 C 330 65, 360 140, 390 92 S 430 135, 470 98" fill="none" stroke="#111" stroke-width="4"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+
+    // Without external HTR adapter -> honest model_unavailable_partial & [unreadable handwriting]
+    const nativeRes = await analyzeHandwritingRegions({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'x? ~',
+      ocrConfidence: 32,
+      isScannedOrRaster: true,
+    });
+    assert.equal(nativeRes.detected, true);
+    assert.equal(nativeRes.engineStatus, 'model_unavailable_partial');
+    assert.ok(nativeRes.missingModelNote?.includes('TrOCR') || nativeRes.missingModelNote?.includes('HTR'));
+
+    // With custom HTR adapter -> executes cleanly and surfaces uncertain words
+    const mockAdapter: HandwritingEngineAdapter = {
+      name: 'LocalTrOCR',
+      async recognizeRegion() {
+        return {
+          text: 'The energy is conserved [uncertain]',
+          confidence: 78,
+          uncertainWords: ['[uncertain]'],
+          unreadable: false,
+        };
+      },
+    };
+    const adaptedRes = await analyzeHandwritingRegions({
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'The energy is conserved',
+      ocrConfidence: 40,
+      isScannedOrRaster: true,
+      adapter: mockAdapter,
+    });
+    assert.equal(adaptedRes.engineStatus, 'executed');
+    assert.equal(adaptedRes.engineUsed, 'external_htr_adapter');
+    assert.ok(adaptedRes.regions.some((r) => r.extractedText.includes('conserved')));
+  });
+
+  test('9. Signature Presence & Official Stamp Detector identifies red seal & signature stroke without claiming identity verification', async () => {
+    const w = 700;
+    const h = 480;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+      <rect width="${w}" height="${h}" fill="#ffffff"/>
+      <circle cx="520" cy="340" r="68" fill="none" stroke="#B91C1C" stroke-width="6"/>
+      <circle cx="520" cy="340" r="52" fill="none" stroke="#B91C1C" stroke-width="3"/>
+      <path d="M90 360 C 120 330, 145 390, 175 345 S 210 385, 250 350" fill="none" stroke="#111111" stroke-width="4"/>
+    </svg>`;
+    const png = await svgToPng(svg);
+    const decoded = await decodeBytesToRgbaAndGray(png, 'image/png');
+    const result = detectSignaturesAndStamps({
+      rgba: decoded.rgba,
+      gray: decoded.gray,
+      width: decoded.width,
+      height: decoded.height,
+      pageNumber: 1,
+      ocrText: 'Signed by Examiner: _______________\nAPPROVED DEAN',
+      wordBoxes: [
+        { text: 'APPROVED', confidence: 88, x0: 485, y0: 325, x1: 555, y1: 345, lineY0: 325, lineY1: 345 },
+      ],
+    });
+
+    assert.ok(result.signatures.some((s) => s.status === 'present'));
+    assert.ok(result.signatures[0].note.toLowerCase().includes('presence'));
+    assert.ok(result.stamps.some((st) => st.colorTone === 'colored'));
+    assert.ok(result.stamps[0].extractedText?.includes('APPROVED'));
+  });
+
+  test('10. Document Classifier, Page Integrity Audit, Language Detector & 14-Field Metadata Extractor', () => {
+    const examText = [
+      'Federal University of Technology',
+      'Faculty of Computing',
+      'Department of Computer Science',
+      'CSC 301: Data Structures and Algorithms (3 Units)',
+      'First Semester Examination · 2023/2024 Academic Session',
+      'Date: 14th March, 2024 · Time Allowed: 2 Hours · Total Marks: 70',
+      'Instructions: Answer Question 1 and any other THREE questions.',
+      'Examiner: Prof. K. Adeyemi',
+      '1. Define Big-O notation.',
+      '2. Compare B-trees and AVL trees.',
+      'Page 1 of 4',
+    ].join('\n');
+
+    const pages: ExtractedPageContent[] = [
+      {
+        pageNumber: 1,
+        text: examText,
+        wordCount: 80,
+        ocrApplied: false,
+        ocrConfidence: null,
+        diagrams: [],
+        tables: [],
+        formulas: [],
+        warnings: [],
+      },
+      {
+        pageNumber: 2,
+        text: `${examText}\nQuestion 3: Explain Dijkstra algorithm.\nPage 3 of 4`,
+        wordCount: 85,
+        ocrApplied: false,
+        ocrConfidence: null,
+        diagrams: [],
+        tables: [],
+        formulas: [],
+        warnings: [],
+      },
+      {
+        pageNumber: 3,
+        text: `${examText}\nQuestion 3: Explain Dijkstra algorithm.\nPage 2 of 4`,
+        wordCount: 85,
+        ocrApplied: false,
+        ocrConfidence: null,
+        diagrams: [],
+        tables: [],
+        formulas: [],
+        warnings: [],
+      },
+    ];
+
+    const meta = extractAcademicMetadata({ fileName: 'csc301_pq.pdf', pages, extractedText: examText });
+    assert.equal(meta.courseCode.value, 'CSC 301');
+    assert.equal(meta.courseUnit.status, 'extracted');
+    assert.equal(meta.academicSession.value, '2023/2024');
+    assert.equal(meta.examinationDuration.status, 'extracted');
+    assert.equal(meta.totalMarks.status, 'extracted');
+    assert.equal(meta.examinerName.status, 'extracted');
+    assert.ok(meta.institution.value?.includes('University'));
+
+    const cls = classifyAcademicDocument({
+      fileName: 'csc301_past_question.pdf',
+      text: examText,
+      headings: ['CSC 301 Examination'],
+      tables: [],
+      formulas: [],
+      diagrams: [],
+      metadata: meta,
+    });
+    assert.ok(cls.primaryCategory === 'past_question' || cls.primaryCategory === 'examination_paper');
+
+    const integ = inspectDocumentIntegrity({ pages, detectedFormat: 'pdf' });
+    assert.equal(integ.hasDuplicatePages, true);
+    assert.equal(integ.outOfOrderDetected, true);
+    assert.ok(integ.missingPageNumbers.includes(4));
+
+    const lang = analyzeDocumentLanguages('Bonjour les étudiants. Àṣà Yorùbá: ẹọṣń', ['eng']);
+    assert.ok(lang.unsupportedLanguages.length >= 1, 'Missing fra/yor traineddata must be flagged');
+  });
+
+  test('11. Vision AI stays OFF by default, AbortSignal cancels cleanly, and Student role is blocked from scanner internals', async () => {
+    let visionInvoked = false;
+    const spyVision: VisionOcrRunner = async () => {
+      visionInvoked = true;
+      return { ok: true, providerAvailable: true, text: 'should never run', confidenceEstimate: 99, modelUsed: 'blocked' };
+    };
+
+    const bytes = new TextEncoder().encode('CSC 201 Past Question\n1. State Ohm Law.\n2. Calculate V=IR.');
+    const result = await scanSingleAcademicInput(
+      { name: 'csc201.txt', type: 'text/plain', size: bytes.byteLength, bytes },
+      { visionOcrRunner: spyVision }
+    );
+    assert.equal(visionInvoked, false, 'Vision fallback must default to off');
+    assert.ok(result.moduleReports && result.moduleReports.length >= 4);
+
+    // Validation & Role RBAC check
+    const validation = await validateScannedDocument({
+      artifact: result,
+      duplicateLookup: { isDuplicate: false },
+    });
+    assert.ok(validation.deterministicChecks.length >= 4);
+
+    const makeUser = (role: UserRole): AuthenticatedUser => ({
+      id: `u-${role}`,
+      fullName: `Test ${role}`,
+      matricNumber: '2020/0001',
+      faculty: 'Science',
+      department: 'Computer Science',
+      email: `${role}@example.com`,
+      role,
+      status: 'active',
+      isEmailVerified: true,
+      createdAt: new Date(0).toISOString(),
+    });
+    const student = makeUser('student');
+    const schoolAdmin = makeUser('school_admin');
+    const superAdmin = makeUser('super_admin');
+
+    assert.equal(hasPermission(student, 'docs:scan_submit'), false);
+    assert.equal(hasPermission(student, 'docs:review_all'), false);
+    assert.equal(hasPermission(student, 'docs:read_library'), false);
+    assert.equal(hasPermission(schoolAdmin, 'docs:scan_submit'), true);
+    assert.equal(hasPermission(schoolAdmin, 'docs:review_all'), false);
+    assert.equal(hasPermission(superAdmin, 'docs:scan_submit'), true);
+    assert.equal(hasPermission(superAdmin, 'docs:review_all'), true);
+
+    // Cancellation support
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () =>
+        scanSingleAcademicInput(
+          { name: 'aborted.txt', type: 'text/plain', size: bytes.byteLength, bytes },
+          { signal: controller.signal }
+        ),
+      /cancelled/i
+    );
+  });
+});
+));
+    assert.ok(scoreOcrCandidate('½', 92).score >= 55);
   });
 
   test('3c. OCR candidate scoring recognises concise equation-heavy output', () => {
