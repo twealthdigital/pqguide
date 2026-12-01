@@ -12,6 +12,7 @@ interface DetailDialogProps {
   subtitle?: string;
   icon?: React.ReactNode;
   maxWidthClass?: string;
+  maxHeightClass?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
 }
@@ -23,6 +24,7 @@ export const DetailDialog: React.FC<DetailDialogProps> = ({
   subtitle,
   icon,
   maxWidthClass = 'max-w-xl',
+  maxHeightClass = 'max-h-[88dvh]',
   children,
   footer,
 }) => {
@@ -60,7 +62,7 @@ export const DetailDialog: React.FC<DetailDialogProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${maxWidthClass} max-h-[88dvh] flex flex-col rounded-3xl bg-white border border-[#1A1B20]/10 shadow-[0_24px_60px_-14px_rgba(18,19,24,0.45)] overflow-hidden`}
+        className={`w-full ${maxWidthClass} ${maxHeightClass} flex flex-col rounded-3xl bg-white border border-[#1A1B20]/10 shadow-[0_24px_60px_-14px_rgba(18,19,24,0.45)] overflow-hidden`}
       >
         <div className="bg-[#1D1E23] text-white px-4 py-3.5 sm:px-5 sm:py-4 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
