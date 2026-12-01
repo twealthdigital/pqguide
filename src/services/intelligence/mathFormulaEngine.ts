@@ -640,8 +640,10 @@ export async function extractMathFormulasAdvanced(
         uncertain = Boolean(adapted.uncertain);
         sourceMethod = 'math_adapter';
       }
-    } else {
-      // Flag flattened/ambiguous OCR formulas (e.g., "x2 + y2 = r2" or ambiguous '?' / garbled tokens)
+    }
+    // Local uncertainty checks remain active when the optional image engine is unavailable
+    // or cannot recognize this particular formula region.
+    if (sourceMethod !== 'math_adapter') {
       if (/[?□]/.test(cleanExpr)) {
         uncertain = true;
         uncertaintyReason = 'Formula contains unrecognized/garbled symbol placeholders.';
