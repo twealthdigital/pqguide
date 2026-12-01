@@ -1422,6 +1422,61 @@ describe('Document Intelligence, Security, Verification & Academic AI Suite', ()
     assert.ok(repeated.cleanedPages[0].includes('Question One content here'));
   });
 
+  test('22. Pix2Text formula proxy requires credentials and forwards LaTeX results securely', async () => {
+    const unsigned = createDocumentEngine({
+      env: { PIX2TEXT_SERVICE_URL: 'https://formula-service.example' },
+      fetchImpl: async () => {
+        throw new Error('The upstream must not be called without a token.');
+      },
+    });
+    const missingCredentials = await unsigned.performPix2TextFormula({
+      body: { base64Data: 'data:image/png;base64,iVBORw0KGgo=' },
+    });
+    assert.equal(missingCredentials.status, 503);
+
+    const validPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nm7sAAAAASUVORK5CYII=';
+    let forwardedUrl = '';
+    let forwardedAuthorization = '';
+    let uploadedFileName = '';
+
+    const authenticated = createDocumentEngine({
+      env: {
+        PIX2TEXT_SERVICE_URL: 'https://formula-service.example/',
+        PIX2TEXT_API_TOKEN: 'pqguide-test-secret',
+      },
+      fetchImpl: async (input, init) => {
+        forwardedUrl = String(input);
+        forwardedAuthorization = new Headers(init?.headers).get('Authorization') || '';
+        const form = init?.body as FormData;
+        const upload = form.get('image') as File | null;
+        uploadedFileName = upload?.name || '';
+        return new Response(JSON.stringify({
+          ok: true,
+          latex: '\\frac{1}{2}',
+          confidence: 0.94,
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    const result = await authenticated.performPix2TextFormula({
+      body: { base64Data: 'data:image/png;base64,' + validPng },
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.latex, '\\frac{1}{2}');
+    assert.equal(result.body.confidence, 0.94);
+    assert.equal(forwardedUrl, 'https://formula-service.example/formula');
+    assert.equal(forwardedAuthorization, 'Bearer pqguide-test-secret');
+    assert.equal(uploadedFileName, 'formula.png');
+
+    const invalidImage = await authenticated.performPix2TextFormula({
+      body: { base64Data: 'data:image/png;base64,AAAA' },
+    });
+    assert.equal(invalidImage.status, 413);
+  });
+
   test('21. OCR failures and timeouts record failed page status cleanly without corrupting repository state', async () => {
     const imgBytes = await buildPngBytes(600, 400);
     const failedArtifact = await scanSingleAcademicInput(
