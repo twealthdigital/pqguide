@@ -585,6 +585,25 @@ export async function extractMathFormulasAdvanced(
     }
   };
 
+  const detectedFormulaRegions: Array<{
+    latex: string;
+    confidence: number;
+    type: 'isolated' | 'embedding';
+    bbox: { x: number; y: number; width: number; height: number };
+  }> = [];
+
+  const formulaOverlap = (a: { x: number; y: number; width: number; height: number },
+    b: { x: number; y: number; width: number; height: number }): number => {
+    const intersectionWidth = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+    const intersectionHeight = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+    return (intersectionWidth * intersectionHeight) /
+      Math.max(1, Math.min(a.width * a.height, b.width * b.height));
+  };
+
+  const overlapsDetectedRegion = (
+    bbox?: { x: number; y: number; width: number; height: number }
+  ): boolean => Boolean(bbox && detectedFormulaRegions.some((region) => formulaOverlap(bbox, region.bbox) >= 0.4));
+
   const findFormulaBbox = (needleRaw: string): { x: number; y: number; width: number; height: number } | undefined => {
     const normNeedle = needleRaw.replace(/\s+/g, '').toLowerCase();
     if (!normNeedle || normNeedle.length < 2) return undefined;
@@ -643,10 +662,74 @@ export async function extractMathFormulasAdvanced(
     return undefined;
   };
 
+  // Pass 0: detect mathematical regions across the complete page, including formulas missed by text OCR.
+  // Detector coordinates are returned in source-image pixels; convert them to canonical page space.
+  if (adapter?.detectFormulaRegions && pageImage?.gray?.length &&
+      pageImage.gray.length === pageImage.width * pageImage.height) {
+    try {
+      const rawRegions = await adapter.detectFormulaRegions({
+        gray: pageImage.gray,
+        width: pageImage.width,
+        height: pageImage.height,
+      });
+      const scaleX = pageImage.coordinateWidth / Math.max(1, pageImage.width);
+      const scaleY = pageImage.coordinateHeight / Math.max(1, pageImage.height);
+      for (const region of rawRegions.slice(0, 40)) {
+        if (
+          !region.latex?.trim() ||
+          ![region.bbox.x, region.bbox.y, region.bbox.width, region.bbox.height]
+            .every((value) => Number.isFinite(value)) ||
+          region.bbox.width <= 0 ||
+          region.bbox.height <= 0
+        ) continue;
+
+        const bbox = {
+          x: Math.max(0, region.bbox.x * scaleX),
+          y: Math.max(0, region.bbox.y * scaleY),
+          width: Math.min(pageImage.coordinateWidth, region.bbox.x * scaleX + region.bbox.width * scaleX) -
+            Math.max(0, region.bbox.x * scaleX),
+          height: Math.min(pageImage.coordinateHeight, region.bbox.y * scaleY + region.bbox.height * scaleY) -
+            Math.max(0, region.bbox.y * scaleY),
+        };
+        if (bbox.width <= 0 || bbox.height <= 0) continue;
+
+        const confidence = Math.max(0, Math.min(1, region.confidence));
+        const latex = region.latex.trim();
+        const key = latex.replace(/\s+/g, '');
+        if (seen.has(key) || detectedFormulaRegions.some((existing) => formulaOverlap(existing.bbox, bbox) >= 0.72)) {
+          continue;
+        }
+        detectedFormulaRegions.push({
+          latex,
+          confidence,
+          type: region.type,
+          bbox,
+        });
+        seen.add(key);
+        results.push({
+          id: `p${pageNumber}-pix2text-${seq++}`,
+          pageNumber,
+          rawText: latex,
+          latex,
+          displayMode: region.type === 'isolated',
+          kind: classifyMathKind(latex, latex),
+          uncertain: confidence < 0.68,
+          uncertaintyReason: confidence < 0.68 ? 'Pix2Text formula recognition confidence is low; verify the formula.' : undefined,
+          sourceMethod: 'math_adapter',
+          confidence: Number(confidence.toFixed(2)),
+          bbox,
+        });
+      }
+    } catch {
+      // Local spatial and text formula extraction remains available if full-page MFD fails.
+    }
+  }
+
   // Pass A: 2D bounding-box spatial formulas
   if (wordBoxes && wordBoxes.length > 0) {
     const twoD = extract2DMathFromWordBoxes(wordBoxes, pageNumber);
     for (const f of twoD) {
+      if (overlapsDetectedRegion(f.bbox)) continue;
       const adapted = await recognizeFormula(f.rawText || f.latex, f.bbox);
       const selected = adapted?.latex
         ? {
@@ -684,6 +767,7 @@ export async function extractMathFormulasAdvanced(
         const inner = m.replace(/^\$\$?|\$\$?$/g, '').trim();
         if (!inner) continue;
         const bbox = findFormulaBbox(inner);
+        if (overlapsDetectedRegion(bbox)) continue;
         const adapted = await recognizeFormula(inner, bbox);
         const hasUnreadableSymbol = /[?□]/.test(inner);
         const latex = adapted?.latex || inner;
@@ -748,6 +832,7 @@ export async function extractMathFormulasAdvanced(
     let uncertaintyReason: string | undefined;
 
     const formulaBbox = findFormulaBbox(cleanExpr);
+    if (overlapsDetectedRegion(formulaBbox)) continue;
     if (adapter) {
       const adapted = await recognizeFormula(cleanExpr, formulaBbox);
       if (adapted?.latex) {
