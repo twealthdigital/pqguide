@@ -9,6 +9,7 @@ import {
   Loader2,
   Pencil,
   RotateCcw,
+  ScanLine,
   ShieldAlert,
   Trash2,
   UploadCloud,
