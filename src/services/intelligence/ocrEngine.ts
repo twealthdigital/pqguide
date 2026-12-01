@@ -457,7 +457,25 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-/** Measures real readable signal so empty 95%-confidence hallucinations never beat actual text. */
+/**
+ * Counts equation-like lines so concise mathematics is not treated as an empty OCR result.
+ * Academic session years, dates and course IDs are excluded from the signal.
+ */
+function countMathLikeLines(text: string): number {
+  return text.split(/\r?\n/).filter((rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return false;
+    const candidate = line
+      .replace(/\b\d{4}\s*\/\s*\d{4}\b/g, ' ')
+      .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
+      .replace(/\b[A-Z]{2,8}\s*\/\s*\d{2,6}\b/g, ' ');
+    const operands = candidate.match(/[A-Za-z]{1,2}|\d+(?:\.\d+)?/g) ?? [];
+    const operators = candidate.match(/[=+\-*/<>^_×÷≤≥≠≈√∑∫]/g) ?? [];
+    return operands.length >= 2 && operators.length > 0;
+  }).length;
+}
+
+/** Scores readable prose and math symbols while rejecting high-confidence punctuation noise. */
 export function scoreOcrCandidate(text: string, confidence: number): {
   score: number;
   validWords: number;
@@ -467,6 +485,7 @@ export function scoreOcrCandidate(text: string, confidence: number): {
   const trimmed = text.trim();
   if (!trimmed) return { score: 0, validWords: 0, alnumChars: 0, noiseRatio: 0 };
   const alnumChars = (trimmed.match(/[A-Za-z0-9]/g) ?? []).length;
+  const mathLineCount = countMathLikeLines(trimmed);
   const tokens = trimmed.split(/\s+/).filter(Boolean);
   let validWords = 0;
   for (const raw of tokens) {
@@ -480,12 +499,26 @@ export function scoreOcrCandidate(text: string, confidence: number): {
     }
   }
   const noiseChars = (
-    trimmed.match(/[^A-Za-z0-9\s.,;:?!()[\]{}\-+*/=<>%$#@&'"°∑∫√≤≥≠≈π]/g) ?? []
+    trimmed.match(/[^A-Za-z0-9\s.,;:?!()[\]{}\-+*/=<>%$#@&'"°∑∫√≤≥≠≈πµα-ωΑ-Ω∂∇∞±×÷∝∠∈∉→↔]/g) ?? []
   ).length;
   const noiseRatio = noiseChars / Math.max(1, trimmed.length);
   const wordDensity = validWords / Math.max(1, tokens.length);
 
+  // Fractions and short equation-only pages often contain fewer than two conventional words.
   if (alnumChars < 8 || validWords < 2) {
+    if (mathLineCount > 0) {
+      const mathScore =
+        confidence * 0.58 +
+        Math.min(24, mathLineCount * 10) +
+        Math.min(12, Math.log10(alnumChars + 1) * 5) -
+        noiseRatio * 35;
+      return {
+        score: Math.max(0, Math.min(100, Number(mathScore.toFixed(2)))),
+        validWords: Math.max(2, Math.floor(validWords)),
+        alnumChars,
+        noiseRatio: Number(noiseRatio.toFixed(4)),
+      };
+    }
     return {
       score: Math.min(12, Math.round(alnumChars * 0.5)),
       validWords: Math.floor(validWords),
@@ -508,7 +541,8 @@ export function scoreOcrCandidate(text: string, confidence: number): {
     wordDensity * 20 +
     Math.min(20, cleanDictionaryLikeWords * 0.5) +
     lengthBonus * 0.6 -
-    noiseRatio * 45;
+    noiseRatio * 45 +
+    Math.min(18, mathLineCount * 6);
 
   return {
     score: Math.max(0, Math.min(120, Number(qualityScore.toFixed(2)))),
@@ -1691,7 +1725,9 @@ export async function recognizeWithTesseractPool(
 
   // Pass 2: Try PSM.SINGLE_BLOCK when Pass 1 confidence or density is low
   const needsSecondPass =
-    bestScore.validWords < 22 || best.confidence < 58 || bestScore.score < 56;
+    (bestScore.validWords < 22 && countMathLikeLines(best.text) === 0) ||
+    best.confidence < 58 ||
+    bestScore.score < 56;
 
   if (needsSecondPass && !input.signal?.aborted) {
     passesRun += 1;
@@ -1714,7 +1750,8 @@ export async function recognizeWithTesseractPool(
   if (
     !input.skipPreprocessing &&
     basePrep &&
-    (bestScore.validWords < 16 || (bestScore.validWords < 45 && bestScore.score < 48)) &&
+    ((bestScore.validWords < 16 && countMathLikeLines(best.text) === 0) ||
+      (bestScore.validWords < 45 && bestScore.score < 48)) &&
     !input.signal?.aborted
   ) {
     const altStrategy: PreprocessingStrategy =
@@ -1751,7 +1788,7 @@ export async function recognizeWithTesseractPool(
   // Pass 4: Orientation recovery (180 / 90 / 270 deg) when OCR confidence/legibility indicates rotated page
   if (
     !input.skipPreprocessing &&
-    (bestScore.validWords < 10 ||
+    ((bestScore.validWords < 10 && countMathLikeLines(best.text) === 0) ||
       bestScore.score < 42 ||
       (best.confidence > 0 && best.confidence < 52) ||
       (best.confidence > 0 && best.confidence < 64 && bestScore.validWords < 28)) &&
@@ -1801,7 +1838,7 @@ export async function recognizeWithTesseractPool(
 
   const visionMode = input.visionFallback ?? 'auto';
   const lowConfidence = best.confidence > 0 && best.confidence < 68;
-  const sparseRecovery = bestScore.validWords < 12;
+  const sparseRecovery = bestScore.validWords < 12 && countMathLikeLines(best.text) === 0;
   const highNoise = bestScore.noiseRatio > 0.14;
   const multiUncertain = uncertainSpans.length >= 3;
 
