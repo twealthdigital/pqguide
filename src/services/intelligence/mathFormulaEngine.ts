@@ -173,12 +173,12 @@ export function convertRawEquationToLatex(raw: string): string {
     }
   );
 
-  // sqrt(...) -> \sqrt{...}
-    // One-sided grouped fractions: (a + b)/c and a/(b + c)
+  // One-sided grouped fractions: (a + b)/c and a/(b + c)
   expr = expr.replace(/\(([^()\n]{1,48})\)\s*\/\s*([A-Za-z0-9]+)\b/g, '\\frac{$1}{$2}');
   expr = expr.replace(/\b([A-Za-z0-9]+)\s*\/\s*\(([^()\n]{1,48})\)/g, '\\frac{$1}{$2}');
 
-expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
+  // sqrt(...) -> \\sqrt{...}
+  expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
 
   // Caret exponents x^2 or x^(n+1) -> x^{2} / x^{n+1}
   expr = expr.replace(/\^\(([^)]+)\)/g, '^{$1}');
@@ -192,8 +192,7 @@ expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
   return expr.replace(/\s{2,}/g, ' ').trim();
 }
 
-/**
- * function hasFractionSyntax(line: string): boolean {
+function hasFractionSyntax(line: string): boolean {
   const candidate = line.trim()
     .replace(/\b\d{4}\s*\/\s*\d{4}\b/g, ' ')
     .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
@@ -202,7 +201,8 @@ expr = expr.replace(/\bsqrt\s*\(([^)]+)\)/gi, '\\sqrt{$1}');
   return new RegExp('(?<![A-Za-z0-9_])' + operand + '\\s*\\/\\s*' + operand + '(?![A-Za-z0-9_])').test(candidate);
 }
 
-Reconstructs 2D spatial mathematical layout (superscripts, subscripts, and stacked fractions)
+/**
+ * Reconstructs 2D spatial mathematical layout (superscripts, subscripts, and stacked fractions)
  * directly from OCR word bounding boxes so x^2 or stacked a/b is not blindly flattened.
  */
 function extract2DMathFromWordBoxes(
