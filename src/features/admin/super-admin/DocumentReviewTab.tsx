@@ -410,46 +410,23 @@ export const DocumentReviewTab: React.FC<DocumentReviewTabProps> = ({
                   </div>
                 )}
                 {selectedDoc.pages.length > 0 ? (
-                  <div className="space-y-3">
+                  <div className="space-y-6">
                     {selectedDoc.pages.map((pg) => (
-                      <ScannedPageSideBySide
-                        key={pg.pageNumber}
-                        page={pg}
-                        fallbackImageUrl={selectedDoc.optimizedPreviewUrl}
-                        showTechnical
-                        totalPages={selectedDoc.pages.length}
-                        onOpenOriginalFile={() =>
-                          void downloadOriginalDocumentFile({
-                            originalFileRefKey: selectedDoc.originalFileRef?.key,
-                            originalFileName: selectedDoc.originalFileName,
-                            mimeType: selectedDoc.mimeType,
-                            fallbackPreviewUrl: sanitizeSafeUrl(
-                              pg.renderedPreviewUrl ?? selectedDoc.optimizedPreviewUrl
-                            ),
-                          })
-                        }
-                      />
+                      <EditableDocumentCanvas key={pg.pageNumber} page={pg} />
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded-2xl border border-[#1A1B20]/10 bg-white p-4">
-                    <ReconstructedDocumentRenderer
-                      variant="admin"
-                      pages={[
-                        {
-                          pageNumber: 1,
-                          text: selectedDoc.extractedText || '',
-                          wordCount: (selectedDoc.extractedText || '').split(/\s+/).filter(Boolean).length,
-                          ocrApplied: false,
-                          ocrConfidence: null,
-                          diagrams: selectedDoc.diagrams,
-                          tables: selectedDoc.tables,
-                          formulas: selectedDoc.formulas,
-                          warnings: [],
-                        },
-                      ]}
-                    />
-                  </div>
+                  <EditableDocumentCanvas page={{
+                    pageNumber: 1,
+                    text: selectedDoc.extractedText || '',
+                    wordCount: (selectedDoc.extractedText || '').split(/\\s+/).filter(Boolean).length,
+                    ocrApplied: false,
+                    ocrConfidence: selectedDoc.averageOcrConfidence,
+                    diagrams: selectedDoc.diagrams,
+                    tables: selectedDoc.tables,
+                    formulas: selectedDoc.formulas,
+                    warnings: [],
+                  }} />
                 )}
 
                 <SuperAdminIntelligenceSuite
