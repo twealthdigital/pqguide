@@ -6,6 +6,8 @@ import JSZip from 'jszip';
 import {
   preprocessImageForOcr,
   decodeBytesToRgbaAndGray,
+  estimateLocalBackgroundGrid,
+  sampleLocalInkThreshold,
 } from '../src/services/intelligence/imagePreprocessor.ts';
 import {
   extractBorderedTablesFromGrayscale,
@@ -154,6 +156,23 @@ describe('Advanced Academic Document Scanning Modules', () => {
       return shifts.reduce((a, b) => a + (b - mean) ** 2, 0) / shifts.length;
     };
     assert.ok(lineVariance(result.gray) < lineVariance(gray), 'dewarp must reduce measured row displacement variance');
+  });
+
+  test('1ab. Local background thresholds distinguish dark ink from bright and hard-shadowed paper', () => {
+    const width = 320, height = 180, gray = new Uint8Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const background = x < width / 2 ? 245 : 112;
+        const inText = y > 70 && y < 82 && x > 20 && x < width - 20;
+        gray[y * width + x] = inText ? background - 72 : background;
+      }
+    }
+    const grid = estimateLocalBackgroundGrid(gray, width, height, { columns: 16, rows: 9 });
+    const brightThreshold = sampleLocalInkThreshold(grid, 40, 40, { offset: 54, min: 48, max: 200 });
+    const shadowThreshold = sampleLocalInkThreshold(grid, 280, 40, { offset: 54, min: 48, max: 200 });
+    assert.ok(brightThreshold > shadowThreshold + 75);
+    assert.ok(245 > brightThreshold && 112 > shadowThreshold);
+    assert.ok(173 < brightThreshold && 40 < shadowThreshold);
   });
 
   test('1a. Otsu and Wolf local thresholding preserve dimensions, source pixels and foreground/background separation', async () => {

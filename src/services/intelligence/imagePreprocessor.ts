@@ -1799,6 +1799,96 @@ export function normalizeShadowIllumination(
 }
 
 
+
+export interface LocalBackgroundGrid {
+  cols: number;
+  rows: number;
+  cellWidth: number;
+  cellHeight: number;
+  background: Float32Array;
+}
+
+/** Estimates local paper brightness from tile percentiles, robust to sparse text and hard shadows. */
+export function estimateLocalBackgroundGrid(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  options?: { columns?: number; rows?: number; percentile?: number }
+): LocalBackgroundGrid {
+  const cols = Math.max(2, Math.min(width, options?.columns ?? 24));
+  const rows = Math.max(2, Math.min(height, options?.rows ?? 24));
+  const cellWidth = width / cols;
+  const cellHeight = height / rows;
+  const background = new Float32Array(cols * rows);
+  const percentile = Math.max(0.55, Math.min(0.98, options?.percentile ?? 0.85));
+  for (let gy = 0; gy < rows; gy += 1) {
+    const y0 = Math.floor(gy * cellHeight);
+    const y1 = Math.min(height, Math.max(y0 + 1, Math.floor((gy + 1) * cellHeight)));
+    for (let gx = 0; gx < cols; gx += 1) {
+      const x0 = Math.floor(gx * cellWidth);
+      const x1 = Math.min(width, Math.max(x0 + 1, Math.floor((gx + 1) * cellWidth)));
+      const hist = new Uint32Array(256);
+      let count = 0;
+      for (let y = y0; y < y1; y += 2) {
+        const off = y * width;
+        for (let x = x0; x < x1; x += 2) {
+          hist[gray[off + x]] += 1;
+          count += 1;
+        }
+      }
+      const target = Math.max(1, Math.floor(count * percentile));
+      let acc = 0, value = 255;
+      for (let v = 0; v < 256; v += 1) {
+        acc += hist[v];
+        if (acc >= target) { value = v; break; }
+      }
+      background[gy * cols + gx] = value;
+    }
+  }
+  // Smooth the estimated background, not the source image, to avoid local threshold seams.
+  const smoothed = new Float32Array(background.length);
+  for (let gy = 0; gy < rows; gy += 1) {
+    for (let gx = 0; gx < cols; gx += 1) {
+      let sum = 0, count = 0;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const y = Math.max(0, Math.min(rows - 1, gy + dy));
+          const x = Math.max(0, Math.min(cols - 1, gx + dx));
+          sum += background[y * cols + x];
+          count += 1;
+        }
+      }
+      smoothed[gy * cols + gx] = sum / count;
+    }
+  }
+  return { cols, rows, cellWidth, cellHeight, background: smoothed };
+}
+
+/** Samples the smooth local paper background field at pixel coordinates. */
+export function sampleLocalBackground(grid: LocalBackgroundGrid, x: number, y: number): number {
+  const fx = Math.max(0, Math.min(grid.cols - 1, x / grid.cellWidth - 0.5));
+  const fy = Math.max(0, Math.min(grid.rows - 1, y / grid.cellHeight - 0.5));
+  const x0 = Math.floor(fx), y0 = Math.floor(fy);
+  const x1 = Math.min(grid.cols - 1, x0 + 1), y1 = Math.min(grid.rows - 1, y0 + 1);
+  const tx = fx - x0, ty = fy - y0;
+  const a = grid.background[y0 * grid.cols + x0] * (1 - tx) +
+    grid.background[y0 * grid.cols + x1] * tx;
+  const b = grid.background[y1 * grid.cols + x0] * (1 - tx) +
+    grid.background[y1 * grid.cols + x1] * tx;
+  return a * (1 - ty) + b * ty;
+}
+
+/** Converts local background estimates into an ink threshold at a given pixel. */
+export function sampleLocalInkThreshold(
+  grid: LocalBackgroundGrid,
+  x: number,
+  y: number,
+  options?: { offset?: number; min?: number; max?: number }
+): number {
+  const threshold = sampleLocalBackground(grid, x, y) - (options?.offset ?? 26);
+  return Math.max(options?.min ?? 55, Math.min(options?.max ?? 215, threshold));
+}
+
 /** Global Otsu thresholding contender. Kept as a separate OCR candidate, never forced on every page. */
 export function applyOtsuBinarization(gray: Uint8Array, width: number, height: number): Uint8Array {
   if (width < 1 || height < 1 || gray.length < width * height) return gray.slice();

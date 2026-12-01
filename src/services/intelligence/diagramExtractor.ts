@@ -6,7 +6,7 @@ import type {
   PageShapeElement,
   VectorDiagramScene,
 } from '../../core/types';
-import { cropImageRegionToPngDataUrl, encodeGrayToPngDataUrl } from './imagePreprocessor';
+import { cropImageRegionToPngDataUrl, encodeGrayToPngDataUrl, estimateLocalBackgroundGrid, sampleLocalInkThreshold } from './imagePreprocessor';
 
 export interface PdfTextTokenLike {
   str: string;
@@ -1143,17 +1143,8 @@ export async function extractRasterDiagramsFromGrayscale(params: {
   const ah = Math.max(40, Math.round(height * scale));
   const smallInk = new Uint8Array(aw * ah);
 
-  // Sample local intensity + adaptive ink mask on downsampled grid
-  let sum = 0;
-  for (let y = 0; y < ah; y += 1) {
-    const sy = Math.min(height - 1, Math.floor(y / scale));
-    for (let x = 0; x < aw; x += 1) {
-      const sx = Math.min(width - 1, Math.floor(x / scale));
-      sum += gray[sy * width + sx];
-    }
-  }
-  const meanBg = sum / (aw * ah);
-  const inkThresh = Math.min(215, Math.max(85, meanBg - 26));
+  // Estimate paper brightness locally so a hard shadow is not mistaken for one huge figure.
+  const localBg = estimateLocalBackgroundGrid(gray, width, height, { columns: 24, rows: 24, percentile: 0.85 });
 
   for (let y = 0; y < ah; y += 1) {
     const sy = Math.min(height - 1, Math.floor(y / scale));
@@ -1168,7 +1159,10 @@ export async function extractRasterDiagramsFromGrayscale(params: {
         gray[syNext * width + sx],
         gray[syNext * width + sxNext]
       );
-      if (minVal < inkThresh) {
+      const localThreshold = sampleLocalInkThreshold(localBg, sx, sy, {
+        offset: 26, min: 55, max: 215,
+      });
+      if (minVal < localThreshold) {
         smallInk[y * aw + x] = 1;
       }
     }

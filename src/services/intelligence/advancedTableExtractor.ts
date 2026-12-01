@@ -1,5 +1,6 @@
 import type { ExtractedTable, MergedTableCellSpan } from '../../core/types';
 import type { OcrLineBox, OcrWordBox } from './ocrEngine';
+import { estimateLocalBackgroundGrid, sampleLocalInkThreshold } from './imagePreprocessor';
 
 export function toTableMarkdown(
   headers: string[],
@@ -154,14 +155,13 @@ export function extractBorderedTablesFromGrayscale(input: {
     return [];
   }
 
-  let sum = 0;
-  const step = Math.max(1, Math.floor(gray.length / 6000));
-  let sampleCount = 0;
-  for (let i = 0; i < gray.length; i += step) {
-    sum += gray[i];
-    sampleCount += 1;
-  }
-  const threshold = Math.max(95, Math.min(200, Math.round((sum / Math.max(1, sampleCount)) * 0.78)));
+  const localBg = estimateLocalBackgroundGrid(gray, width, height, {
+    columns: 24, rows: 24, percentile: 0.88,
+  });
+  const isInk = (x: number, y: number): boolean =>
+    gray[y * width + x] < sampleLocalInkThreshold(localBg, x, y, {
+      offset: 54, min: 48, max: 200,
+    });
 
   // Find candidate long horizontal ink runs (continuous >= 30% of page width)
   const hLinesRaw: Array<{ y: number; x0: number; x1: number }> = [];
@@ -173,7 +173,7 @@ export function extractBorderedTablesFromGrayscale(input: {
     let runStart = 0;
     let gapTolerance = 0;
     for (let x = 0; x < width; x += 1) {
-      if (gray[off + x] < threshold) {
+      if (isInk(x, y)) {
         if (run === 0) runStart = x;
         run += 1;
         gapTolerance = 0;
@@ -222,7 +222,7 @@ export function extractBorderedTablesFromGrayscale(input: {
       for (const cx of midSpanCheckX) {
         let darkHits = 0;
         for (let yy = prevY + 2; yy < nextY - 2; yy += 2) {
-          if (gray[yy * width + Math.min(width - 1, Math.max(0, cx))] < threshold) {
+          if (isInk(Math.min(width - 1, Math.max(0, cx)), yy)) {
             darkHits += 1;
           }
         }
@@ -290,9 +290,9 @@ export function extractBorderedTablesFromGrayscale(input: {
       const segH = Math.max(1, yBot - yTop - 4);
       for (let yy = yTop + 2; yy < yBot - 2; yy += 1) {
         if (
-          gray[yy * width + divX] < threshold ||
-          gray[yy * width + Math.max(0, divX - 1)] < threshold ||
-          gray[yy * width + Math.min(width - 1, divX + 1)] < threshold
+          isInk(divX, yy) ||
+          isInk(Math.max(0, divX - 1), yy) ||
+          isInk(Math.min(width - 1, divX + 1), yy)
         ) {
           vSegDark += 1;
         }
@@ -308,9 +308,9 @@ export function extractBorderedTablesFromGrayscale(input: {
       const segW = Math.max(1, xRight - xLeft - 4);
       for (let xx = xLeft + 2; xx < xRight - 2; xx += 1) {
         if (
-          gray[divY * width + xx] < threshold ||
-          gray[Math.max(0, divY - 1) * width + xx] < threshold ||
-          gray[Math.min(height - 1, divY + 1) * width + xx] < threshold
+          isInk(xx, divY) ||
+          isInk(xx, Math.max(0, divY - 1)) ||
+          isInk(xx, Math.min(height - 1, divY + 1))
         ) {
           hSegDark += 1;
         }
