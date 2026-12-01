@@ -543,6 +543,7 @@ export async function extractMathFormulasAdvanced(
   const { text, pageNumber, wordBoxes, lineBoxes, adapter, pageImage } = input;
   const results: ExtractedFormula[] = [];
   const seen = new Set<string>();
+  let seq = 1;
 
   const cropFormulaRegion = (bbox?: { x: number; y: number; width: number; height: number }) => {
     if (!bbox || !pageImage?.gray?.length || pageImage.gray.length !== pageImage.width * pageImage.height) {
@@ -750,7 +751,6 @@ export async function extractMathFormulasAdvanced(
 
   // Pass B: Dedicated LaTeX / Equation / Symbolic text parser
   const lines = text.split(/\r?\n/);
-  let seq = 1;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
