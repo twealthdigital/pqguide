@@ -465,7 +465,8 @@ function countMathLikeLines(text: string): number {
   return text.split(/\r?\n/).filter((rawLine) => {
     const line = rawLine.trim();
     if (!line) return false;
-    const candidate = line
+    if (/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(line)) return true;
+    const candidate = line.replace(/\u2044/g, '/')
       .replace(/\b\d{4}\s*\/\s*\d{4}\b/g, ' ')
       .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, ' ')
       .replace(/\b[A-Z]{2,8}\s*\/\s*\d{2,6}\b/g, ' ');
@@ -499,7 +500,7 @@ export function scoreOcrCandidate(text: string, confidence: number): {
     }
   }
   const noiseChars = (
-    trimmed.match(/[^A-Za-z0-9\s.,;:?!()[\]{}\-+*/=<>%$#@&'"°∑∫√≤≥≠≈πµα-ωΑ-Ω∂∇∞±×÷∝∠∈∉→↔]/g) ?? []
+    trimmed.match(/[^A-Za-z0-9\s.,;:?!()[\]{}\-+*/=<>%$#@&'"°∑∫√≤≥≠≈πµα-ωΑ-Ω∂∇∞±×÷∝∠∈∉→↔½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/g) ?? []
   ).length;
   const noiseRatio = noiseChars / Math.max(1, trimmed.length);
   const wordDensity = validWords / Math.max(1, tokens.length);
