@@ -1659,28 +1659,32 @@ export async function recognizeWithTesseractPool(
   let bestScore = scoreOcrCandidate(best.text, best.confidence);
   let bestPsm = `PSM.AUTO(${activeTessLang})`;
   let bestOrientation: 0 | 90 | 180 | 270 = 0;
+  let activeRecognitionLang = activeTessLang;
 
-  // Auto-escalate to bilingual `eng+yor` Tesseract pass if initial English pass finds Yoruba diacritics
+  // Use the dedicated Yoruba model when the initial English pass finds reliable Yoruba orthography.
   if (activeTessLang === 'eng') {
     const autoLang = selectTesseractLanguageParam(best.text);
-    if (autoLang === 'eng+yor' && !input.signal?.aborted) {
+    if (autoLang === 'yor' && !input.signal?.aborted) {
       try {
         passesRun += 1;
         const yorRes = await runPooledRecognition({
           source: primarySource,
           psm: PSM.AUTO,
-          lang: 'eng+yor',
+          lang: 'yor',
           signal: input.signal,
           timeoutMs,
         });
-        const yorScore = scoreOcrCandidate(yorRes.text, yorRes.confidence);
-        if (yorScore.score >= bestScore.score - 2) {
+        const hasYorubaEvidence = selectTesseractLanguageParam(yorRes.text) === 'yor';
+        const retainsReadableText =
+          yorRes.text.trim().length >= Math.min(8, best.text.trim().length * 0.4);
+        if (hasYorubaEvidence && retainsReadableText) {
           best = yorRes;
-          bestScore = yorScore;
-          bestPsm = 'PSM.AUTO(eng+yor)';
+          bestScore = scoreOcrCandidate(yorRes.text, yorRes.confidence);
+          bestPsm = 'PSM.AUTO(yor)';
+          activeRecognitionLang = 'yor';
         }
       } catch {
-        // Keep base English read if bilingual pass errors
+        // Keep base English read if the Yoruba-specific pass errors
       }
     }
   }
@@ -1694,7 +1698,7 @@ export async function recognizeWithTesseractPool(
     const pass2 = await runPooledRecognition({
       source: primarySource,
       psm: PSM.SINGLE_BLOCK,
-      lang: activeTessLang,
+      lang: activeRecognitionLang,
       signal: input.signal,
       timeoutMs,
     });
@@ -1702,7 +1706,7 @@ export async function recognizeWithTesseractPool(
     if (pass2Score.score > bestScore.score + 2) {
       best = pass2;
       bestScore = pass2Score;
-      bestPsm = `PSM.SINGLE_BLOCK(${activeTessLang})`;
+      bestPsm = `PSM.SINGLE_BLOCK(${activeRecognitionLang})`;
     }
   }
 
@@ -1727,7 +1731,7 @@ export async function recognizeWithTesseractPool(
         const pass3 = await runPooledRecognition({
           source: toWorkerSource(altPrep),
           psm: PSM.AUTO,
-          lang: activeTessLang,
+          lang: activeRecognitionLang,
           signal: input.signal,
           timeoutMs,
         });
@@ -1767,7 +1771,7 @@ export async function recognizeWithTesseractPool(
         const rotRes = await runPooledRecognition({
           source: toWorkerSource(rotPrep),
           psm: PSM.AUTO,
-          lang: activeTessLang,
+          lang: activeRecognitionLang,
           signal: input.signal,
           timeoutMs,
         });

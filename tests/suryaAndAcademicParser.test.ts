@@ -262,7 +262,7 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
       languageHintText: 'Ọlọ́run ní ìgbàlà Yorùbá',
       capabilities: null,
     });
-    assert.equal(planYor.tesseractLang, 'eng+yor');
+    assert.equal(planYor.tesseractLang, 'yor');
 
     const samplePng = new Uint8Array(
       await sharp(
@@ -427,10 +427,36 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
     console.info(
       `[OCR Benchmark] Yoruba (eng+yor): CER=${(yorMetrics.cer * 100).toFixed(2)}% WER=${(yorMetrics.wer * 100).toFixed(2)}% Text="${yorOcr.text.replace(/\n/g, ' ')}"`
     );
+    const selectedYorLanguage = selectTesseractLanguageParam(yorubaText, ['eng', 'yor']);
+    const yorOnlyOcr = await recognizeWithTesseractPool({
+      bytes: yorPng,
+      mimeType: 'image/png',
+      language: selectedYorLanguage,
+      visionFallback: 'off',
+    });
+    const yorOnlyMetrics = computeCerAndWer(`YOR 101 YORUBA STUDIES ${yorubaText}`, yorOnlyOcr.text);
+    assert.equal(selectedYorLanguage, 'yor');
+    assert.ok(yorOnlyMetrics.cer < 0.10, `Expected dedicated Yoruba model CER < 10%, got ${(yorOnlyMetrics.cer * 100).toFixed(2)}%`);
+    assert.ok(yorOnlyMetrics.cer < yorMetrics.cer, 'Dedicated Yoruba model should outperform the bilingual baseline on Yoruba-heavy text');
+    const automaticYorOcr = await recognizeWithTesseractPool({
+      bytes: yorPng,
+      mimeType: 'image/png',
+      language: 'eng',
+      visionFallback: 'off',
+    });
+    const automaticYorMetrics = computeCerAndWer(`YOR 101 YORUBA STUDIES ${yorubaText}`, automaticYorOcr.text);
+    console.info(
+      `[OCR Benchmark] Yoruba automatic route: CER=${(automaticYorMetrics.cer * 100).toFixed(2)}% Text="${automaticYorOcr.text.replace(/\n/g, ' ')}" PSM=${automaticYorOcr.psmUsed}`
+    );
+    assert.ok(automaticYorMetrics.cer < 0.10, `Expected automatic Yoruba routing CER < 10%, got ${(automaticYorMetrics.cer * 100).toFixed(2)}%`);
+    assert.ok(automaticYorMetrics.cer < yorMetrics.cer, 'Automatic Yoruba routing should outperform the English+Yoruba baseline');
+    console.info(
+      `[OCR Benchmark] Yoruba (selected ${selectedYorLanguage}): CER=${(yorOnlyMetrics.cer * 100).toFixed(2)}% WER=${(yorOnlyMetrics.wer * 100).toFixed(2)}% Text="${yorOnlyOcr.text.replace(/\n/g, ' ')}"`
+    );
     assert.ok(yorOcr.text.includes('YOR 101'));
     assert.ok(/[ÀàẸẹỌọṢṣÌì]/.test(yorOcr.text), 'Expected Yoruba tonal/subdot diacritics preserved');
 
-    assert.equal(selectTesseractLanguageParam(yorubaText, ['eng', 'yor']), 'eng+yor');
+    assert.equal(selectTesseractLanguageParam(yorubaText, ['eng', 'yor']), 'yor');
     const hauAnalysis = analyzeDocumentLanguages('Jarrabawar Hausa: Ɓauna da ɗalibi sun ƙera.', ['eng', 'yor']);
     assert.ok(hauAnalysis.detectedLanguages.some((l) => l.code === 'hau'));
     assert.ok(hauAnalysis.unsupportedLanguages.some((u) => u.includes('hau')));
