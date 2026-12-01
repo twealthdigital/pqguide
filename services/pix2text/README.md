@@ -1,6 +1,6 @@
 # PQGuide Pix2Text Formula OCR
 
-This is an optional, self-hosted formula-recognition service. It uses Pix2Text's dedicated `LatexOCR` model, not the full page-layout pipeline. The existing local formula parser remains the fallback when this service is not configured or a formula region is not recognized.
+This is an optional, self-hosted formula-recognition service. It uses Pix2Text's dedicated math-formula detector (MFD) and `LatexOCR` recognizer (MFR), not the full document-layout pipeline. PQGuide submits a full canonical page to detect positioned formula regions, then uses individual formula crops as a fallback where the local parser finds an equation the page detector missed.
 
 ## Run with Docker
 
@@ -30,12 +30,13 @@ Configure these environment variables on the PQGuide server (not in browser code
 - `PIX2TEXT_SERVICE_URL`: the private or HTTPS base URL of the Pix2Text service, for example `https://your-private-service.example`.
 - `PIX2TEXT_API_TOKEN`: the exact same secret supplied to the formula service.
 
-The PQGuide server checks both values before proxying a request. Requests are sent through `POST /api/documents/pix2text-formula`; the browser never receives the service token.
+The PQGuide server checks both values before proxying requests. The browser calls `POST /api/documents/pix2text-detect` for whole-page formula detection and `POST /api/documents/pix2text-formula` for an individual region. The browser never receives the service token.
 
 ## API
 
 - `GET /health`: reports whether the model finished loading.
-- `POST /formula`: multipart field `image` (PNG, at most 4 MB); requires `Authorization: Bearer <token>`.
+- `POST /formula`: multipart field `image` (PNG, at most 4 MB); recognizes one formula crop and returns LaTeX.
+- `POST /detect`: multipart field `image` (PNG, at most 8 MB and 20 megapixels); finds isolated and inline formula regions on the page and recognizes each with LaTeX. Each result includes its source-image bounding box. Both endpoints require `Authorization: Bearer <token>`.
 
 Successful responses return `latex`, `confidence` (when available), and `engine`.
 
