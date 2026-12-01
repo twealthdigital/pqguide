@@ -12,7 +12,8 @@ import {
   enrichExtractedTable,
   linkMultiPageTables,
 } from '../src/services/intelligence/advancedTableExtractor.ts';
-import { extractMathFormulasAdvanced } from '../src/services/intelligence/mathFormulaEngine.ts';
+import { extractMathFormulasAdvanced, injectInlineLatexIntoText } from '../src/services/intelligence/mathFormulaEngine.ts';
+import { scoreOcrCandidate } from '../src/services/intelligence/ocrEngine.ts';
 import {
   classifyDiagramTypeFromSignals,
   extractRasterDiagramsFromGrayscale,
@@ -213,6 +214,51 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.ok(formulas.some((f) => f.latex.includes('\\frac{dy}{dx}')));
     assert.ok(formulas.some((f) => f.latex.includes('x^{2}')));
     assert.ok(formulas.some((f) => f.uncertain === true), 'Malformed formula must be flagged uncertain');
+  });
+
+  test('3b. Fraction extraction handles text, grouped and two-box stacked fractions without rewriting IDs or dates', async () => {
+    const parsed = await extractMathFormulasAdvanced({
+      text: [
+        '1/2',
+        '(x + 1)/2',
+        'CSC/101',
+        'Academic session 2024/2025',
+        'Date 12/05/2024',
+      ].join('\\n'),
+      pageNumber: 2,
+    });
+
+    assert.ok(parsed.some((f) => f.rawText === '1/2' && f.latex === '\\frac{1}{2}'));
+    assert.ok(parsed.some((f) => /\\frac\\{x \\+ 1\\}\\{2\\}/.test(f.latex)));
+    assert.equal(
+      parsed.some((f) => /CSC\\/101|2024\\/2025|12\\/05\\/2024/.test(f.rawText)),
+      false,
+      'Course codes and dates must not be extracted as formulas'
+    );
+
+    const stacked = await extractMathFormulasAdvanced({
+      text: '',
+      pageNumber: 3,
+      wordBoxes: [
+        { text: '3', confidence: 95, x0: 100, y0: 40, x1: 116, y1: 58, lineY0: 40, lineY1: 58 },
+        { text: '4', confidence: 95, x0: 100, y0: 70, x1: 116, y1: 88, lineY0: 70, lineY1: 88 },
+      ],
+    });
+    assert.ok(stacked.some((f) => f.latex === '\\frac{3}{4}' && f.kind === 'fraction'));
+
+    const inline = injectInlineLatexIntoText(
+      'Probability is 1/2; course CSC/101, session 2024/2025.'
+    );
+    assert.match(inline, /\\$\\\\frac\\{1\\}\\{2\\}\\$/);
+    assert.doesNotMatch(inline, /\\\\frac\\{CSC|\\\\frac\\{2024/);
+  });
+
+  test('3c. OCR candidate scoring recognises concise equation-heavy output', () => {
+    const math = scoreOcrCandidate('1/2 + 3/4 = 5/4', 92);
+    const noise = scoreOcrCandidate('~~~ | | ###', 99);
+    assert.ok(math.score >= 55, `Expected a strong math candidate score, got ${math.score}`);
+    assert.ok(math.score > noise.score, 'Mathematical content must outrank punctuation noise');
+    assert.ok(math.validWords >= 2, 'Equation operands count as readable recognition signal');
   });
 
   test('4. Diagram & Graph Recognition covers all 12 semantic classes, extracts nodes/edges/measurements & retains original crop', async () => {
