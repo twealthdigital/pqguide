@@ -358,7 +358,9 @@ describe('replica fidelity Batch 2 (page space + perspective title page + tiny-c
       const out=await scanSingleAcademicInput({name:tp.fileName,type:tp.mimeType,size:tp.bytes.byteLength,bytes:tp.bytes},{bypassCache:true,visionFallback:'off'});
       const page=out.pages[0]!;
       assert.ok(page,`${tp.name}/${tp.variant}: missing page 1`);
-      const decoded=dataUrlToUint8Array(page.originalPageImageUrl);
+      const canonicalPageImage = page.originalPageImageUrl;
+      assert.ok(canonicalPageImage, `${tp.name}/${tp.variant}: canonical page image missing`);
+      const decoded=dataUrlToUint8Array(canonicalPageImage!);
       const dims=inspectEncodedImageDimensions(decoded.bytes);
       assert.ok(dims,`${tp.name}/${tp.variant}: canonical image dimensions missing`);
       for(const box of collectPageBoxes(page)){
