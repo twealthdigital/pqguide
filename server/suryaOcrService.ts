@@ -748,7 +748,9 @@ export function createSuryaOcrService(deps?: SuryaServiceDeps) {
 
     return {
       ok: true,
-      pix2text: { available: pix2textUrlCheck.valid },
+      pix2text: {
+        available: pix2textUrlCheck.valid && Boolean(env.PIX2TEXT_API_TOKEN?.trim()),
+      },
       surya: {
         available: suryaMode !== 'unavailable',
         mode: suryaMode,
