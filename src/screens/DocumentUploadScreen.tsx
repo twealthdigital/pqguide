@@ -335,7 +335,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         docId: id,
         signal: controller.signal,
         engineMode: ocrEngineModeRef.current,
-        visionFallback: localOnlyOcrRef.current ? 'off' : 'auto',
+        visionFallback: localOnlyOcrRef.current ? 'off' : 'always',
         onProgress,
       });
 
