@@ -592,6 +592,22 @@ export function createDocumentHttpHandlers(
     sendJson(res, result.status, result.body);
   }
 
+  const pix2TextHits = new Map<string, number[]>();
+  const PIX2TEXT_WINDOW_MS = 10 * 60 * 1000;
+  const PIX2TEXT_MAX_PER_WINDOW = 120;
+
+  function allowPix2TextRequest(req: NodeHttpRequest): boolean {
+    const clientKey = getClientIp(req);
+    const nowMs = Date.now();
+    const recent = (pix2TextHits.get(clientKey) ?? []).filter(
+      (timestamp) => nowMs - timestamp < PIX2TEXT_WINDOW_MS
+    );
+    if (recent.length >= PIX2TEXT_MAX_PER_WINDOW) return false;
+    recent.push(nowMs);
+    pix2TextHits.set(clientKey, recent);
+    return true;
+  }
+
   async function handlePix2TextFormula(
     req: NodeHttpRequest,
     res: NodeHttpResponse
@@ -599,6 +615,10 @@ export function createDocumentHttpHandlers(
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
       sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+    if (!allowPix2TextRequest(req)) {
+      sendJson(res, 429, { ok: false, error: 'Too many formula OCR requests. Try again shortly.' });
       return;
     }
     const originCheck = checkSameOriginRequest(req);
@@ -615,6 +635,36 @@ export function createDocumentHttpHandlers(
       return;
     }
     const result = await engine.performPix2TextFormula({ body });
+    sendJson(res, result.status, result.body);
+  }
+
+  async function handlePix2TextDetect(
+    req: NodeHttpRequest,
+    res: NodeHttpResponse
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+    if (!allowPix2TextRequest(req)) {
+      sendJson(res, 429, { ok: false, error: 'Too many formula detection requests. Try again shortly.' });
+      return;
+    }
+    const originCheck = checkSameOriginRequest(req);
+    if (!originCheck.ok) {
+      sendJson(res, 403, { ok: false, error: originCheck.error });
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req, MAX_DOC_BODY_BYTES);
+    } catch (err) {
+      const code = err instanceof Error && err.message === 'BODY_TOO_LARGE' ? 413 : 400;
+      sendJson(res, code, { ok: false, error: 'Invalid Pix2Text detection payload.' });
+      return;
+    }
+    const result = await engine.performPix2TextDetect({ body });
     sendJson(res, result.status, result.body);
   }
 
@@ -694,6 +744,7 @@ export function createDocumentHttpHandlers(
     handleHandwritingOcr,
     handleVisionOcr,
     handlePix2TextFormula,
+    handlePix2TextDetect,
     handleValidate,
     handleCrossCheck,
   };
