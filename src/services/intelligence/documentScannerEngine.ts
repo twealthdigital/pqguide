@@ -291,6 +291,54 @@ function uint8ToDataUrl(bytes: Uint8Array, mimeType: string): string {
   return uint8ToBase64DataUrl(bytes, mimeType);
 }
 
+async function createCanonicalMathPageImage(
+  dataUrl: string | undefined,
+  fallbackGray: Uint8Array | undefined,
+  fallbackWidth: number,
+  fallbackHeight: number,
+  coordinateWidth: number,
+  coordinateHeight: number
+): Promise<{
+  gray: Uint8Array;
+  width: number;
+  height: number;
+  coordinateWidth: number;
+  coordinateHeight: number;
+} | undefined> {
+  if (dataUrl) {
+    try {
+      const decoded = await decodeBytesToRgbaAndGray(
+        dataUrlToUint8Array(dataUrl).bytes,
+        dataUrlToUint8Array(dataUrl).mimeType
+      );
+      return {
+        gray: decoded.gray,
+        width: decoded.width,
+        height: decoded.height,
+        coordinateWidth,
+        coordinateHeight,
+      };
+    } catch {
+      // Fall back to the already decoded source pixels when possible.
+    }
+  }
+  if (
+    fallbackGray &&
+    fallbackWidth > 0 &&
+    fallbackHeight > 0 &&
+    fallbackGray.length === fallbackWidth * fallbackHeight
+  ) {
+    return {
+      gray: fallbackGray,
+      width: fallbackWidth,
+      height: fallbackHeight,
+      coordinateWidth,
+      coordinateHeight,
+    };
+  }
+  return undefined;
+}
+
 /** Unified adaptive OCR runner working seamlessly in Browser and Node.js. */
 export async function defaultBrowserOcrRunner(input: {
   imageDataUrl?: string;
@@ -2512,12 +2560,21 @@ async function processPdfBuffer(params: {
     }));
     const pageShapes: PageShapeElement[] = [...mappedVectorShapes, ...mappedRasterShapes].slice(0, 48);
 
+    const mathPageImage = await createCanonicalMathPageImage(
+      canonicalPageImageUrl,
+      visualGray,
+      visualW,
+      visualH,
+      unifiedW,
+      unifiedH
+    );
     const baseFormulas = await extractMathFormulasAdvanced({
       text: cleanedPageText,
       pageNumber: pageNo,
       wordBoxes: pageSpaceWordBoxes,
       lineBoxes: pageSpaceLineBoxes,
       adapter: params.mathAdapter,
+      pageImage: mathPageImage,
     });
     const seenLatexPdf = new Set(pageSpaceSuryaEquations.map((f) => f.latex.replace(/\s+/g, '')));
     const pageFormulas: ExtractedFormula[] = [
@@ -3420,15 +3477,24 @@ export async function scanSingleAcademicInput(
       });
     }
 
-    // 3. Mathematical Formulas (Surya LaTeX + 2D spatial word-box + algebraic/calculus/matrix LaTeX)
+    // 3. Mathematical Formulas (Surya LaTeX + 2D spatial word-box + optional Pix2Text crop OCR)
     const mathStart = Date.now();
     try {
+      const mathPageImage = await createCanonicalMathPageImage(
+        pageSpaceImageUrl,
+        visualGray,
+        visualW,
+        visualH,
+        pageSpaceW || visualW,
+        pageSpaceH || visualH
+      );
       const textAndSpatialFormulas = await extractMathFormulasAdvanced({
         text: ocrText,
         pageNumber: 1,
         wordBoxes: pageSpaceWordBoxes,
         lineBoxes: pageSpaceLineBoxes,
-        adapter: options?.mathAdapter,
+        adapter: effectiveMathAdapter,
+        pageImage: mathPageImage,
       });
       const seenLatexImg = new Set(pageSpaceSuryaEquations.map((f) => f.latex.replace(/\s+/g, '')));
       formulas = [
