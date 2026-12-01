@@ -73,7 +73,9 @@ const PageText: React.FC<{
   editing: boolean;
   uncertain: boolean;
   onTextChange: (value: string) => void;
-}> = ({ text, box, pageWidth, pageHeight, canvasScale, editing, uncertain, onTextChange }) => {
+  bold?: boolean;
+  italic?: boolean;
+}> = ({ text, box, pageWidth, pageHeight, canvasScale, editing, uncertain, onTextChange, bold, italic }) => {
   const safeBox = clampBox(box, pageWidth, pageHeight);
   const fontSize = Math.max(5, safeBox.height * canvasScale * 0.78);
   if (uncertain) {
@@ -86,13 +88,14 @@ const PageText: React.FC<{
         {editing ? (
           <input
             aria-label="Enter unreadable text"
-            defaultValue=""
+            defaultValue={text}
             onChange={(event) => onTextChange(event.currentTarget.value)}
             className="h-full w-full min-w-0 bg-transparent px-0 text-red-700 outline-none"
             style={{
               fontSize,
               lineHeight: 1,
               border: 0,
+              backgroundColor: '#FFFFFF',
               borderBottom: '1.5px solid #DC2626',
               borderRadius: 0,
               padding: 0,
@@ -121,7 +124,8 @@ const PageText: React.FC<{
         lineHeight: 1,
         fontSize,
         fontFamily: 'Arial, Helvetica, sans-serif',
-        fontWeight: 400,
+        fontWeight: bold ? 700 : 400,
+        fontStyle: italic ? 'italic' : 'normal',
         color: '#111111',
         outline: editing ? '1px dashed rgba(37,99,235,.5)' : 'none',
         cursor: editing ? 'text' : 'default',
@@ -183,8 +187,9 @@ const FormulaRegion: React.FC<{
   value: string;
   onChange: (value: string) => void;
 }> = ({ formula, box, pageWidth, pageHeight, editing, value, onChange }) => {
-  const uncertain = Boolean(formula.uncertain || !value.trim() ||
-    (typeof formula.confidence === 'number' && formula.confidence < 70));
+  const confidenceIsLow = typeof formula.confidence === 'number' &&
+    (formula.confidence > 1 ? formula.confidence < 70 : formula.confidence < 0.7);
+  const uncertain = Boolean(formula.uncertain || !value.trim() || confidenceIsLow);
   return (
     <div
       style={{
@@ -373,6 +378,8 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
             width: word.x1 - word.x0, height: word.y1 - word.y0,
           },
           confidence: word.confidence,
+          bold: word.bold,
+          italic: word.italic,
           uncertain: isTextUncertain(
             word.bbox || {
               x: word.x0, y: word.y0,
@@ -494,6 +501,8 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
               canvasScale={canvasScale}
               editing={editing}
               uncertain={word.uncertain}
+              bold={word.bold}
+              italic={word.italic}
               onTextChange={(value) => setEditedWords((current) => ({ ...current, [word.key]: value }))}
             />
           ))}
@@ -508,7 +517,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
             return (
               <PageText
                 key={'uncertain-' + index}
-                text=""
+                text={editedWords['uncertain-' + index] ?? ''}
                 box={box}
                 pageWidth={pageWidth}
                 pageHeight={pageHeight}
