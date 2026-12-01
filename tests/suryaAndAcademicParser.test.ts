@@ -427,6 +427,11 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
     console.info(
       `[OCR Benchmark] Yoruba (eng+yor): CER=${(yorMetrics.cer * 100).toFixed(2)}% WER=${(yorMetrics.wer * 100).toFixed(2)}% Text="${yorOcr.text.replace(/\n/g, ' ')}"`
     );
+    const yorOnlyOcr = await recognizeWithTesseractPool({ bytes: yorPng, mimeType: 'image/png', language: 'yor', visionFallback: 'off' });
+    const yorOnlyMetrics = computeCerAndWer(`YOR 101 YORUBA STUDIES ${yorubaText}`, yorOnlyOcr.text);
+    console.info(
+      `[OCR Benchmark] Yoruba (yor only): CER=${(yorOnlyMetrics.cer * 100).toFixed(2)}% WER=${(yorOnlyMetrics.wer * 100).toFixed(2)}% Text="${yorOnlyOcr.text.replace(/\n/g, ' ')}"`
+    );
     assert.ok(yorOcr.text.includes('YOR 101'));
     assert.ok(/[ÀàẸẹỌọṢṣÌì]/.test(yorOcr.text), 'Expected Yoruba tonal/subdot diacritics preserved');
 

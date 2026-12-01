@@ -180,9 +180,30 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
       width: titleBlock!.bbox!.width * sx,
       height: titleBlock!.bbox!.height * sy,
     };
-    const titleIou = computeIoU(mappedTitleBox, { x: 285, y: 65, width: 820, height: 42 });
+    // Compare OCR geometry to actual rendered glyph pixels, not a hand-estimated rectangle.
+    const { data: titleGray, info: titleInfo } = await sharp(Buffer.from(pngBytes))
+      .greyscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let inkMinX = titleInfo.width;
+    let inkMinY = titleInfo.height;
+    let inkMaxX = -1;
+    let inkMaxY = -1;
+    for (let y = 45; y < 112; y += 1) {
+      for (let x = 260; x < 1250; x += 1) {
+        if (titleGray[y * titleInfo.width + x] < 245) {
+          inkMinX = Math.min(inkMinX, x);
+          inkMinY = Math.min(inkMinY, y);
+          inkMaxX = Math.max(inkMaxX, x);
+          inkMaxY = Math.max(inkMaxY, y);
+        }
+      }
+    }
+    assert.ok(inkMaxX >= inkMinX && inkMaxY >= inkMinY, 'Expected rendered title ink bounds');
+    const renderedTitleInk = { x: inkMinX, y: inkMinY, width: inkMaxX - inkMinX + 1, height: inkMaxY - inkMinY + 1 };
+    const titleIou = computeIoU(mappedTitleBox, renderedTitleInk);
     console.info(
-      `[Visual Fidelity Exam 1] Q=${artifact.academicStructure?.questions.length}, Shapes=${page.shapes?.length}, Logos=${logoAssets.length}, TitleIoU=${titleIou.toFixed(2)}, SubsetWER=${(cerRes.wer * 100).toFixed(1)}%`
+      `[Visual Fidelity Exam 1] Q=${artifact.academicStructure?.questions.length}, Shapes=${page.shapes?.length}, Logos=${logoAssets.length}, OCRTitleBox=${JSON.stringify(mappedTitleBox)}, PixelTitleBox=${JSON.stringify(renderedTitleInk)}, TitleIoU=${titleIou.toFixed(2)}, SubsetWER=${(cerRes.wer * 100).toFixed(1)}%`
     );
     assert.ok(titleIou > 0.35, `Expected heading bbox IoU > 0.35, got ${titleIou.toFixed(2)}`);
 
@@ -342,7 +363,7 @@ describe('Real Exam Visual Fidelity, Coordinate Accuracy, Two-Column Reading Ord
     const rotPage = rotArtifact.pages[0]!;
     const rotText = rotPage.text.toUpperCase();
     const rotMetrics = computeCerAndWer(
-      'GNS 101 USE OF ENGLISH EXAM 1. Identify the figure of speech in line three.',
+      'GNS 101 USE OF ENGLISH EXAM 1. Identify the figure of speech in line three. A. Metaphor B. Simile C. Irony D. Hyperbole',
       rotPage.text
     );
     console.info(
