@@ -474,7 +474,7 @@ export async function extractMathFormulasAdvanced(
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || line.length < 3) continue;
+    if (!line || (line.length < 3 && !/[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅑⅒]/.test(line))) continue;
     // Skip ordinary non-equation headings/question stems unless they embed clear equations
     if (/^(table|figure|section|instructions?|department|university)\b/i.test(line)) {
       continue;
