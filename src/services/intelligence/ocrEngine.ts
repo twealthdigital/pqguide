@@ -556,6 +556,110 @@ export function scoreOcrCandidate(text: string, confidence: number): {
   };
 }
 
+
+export interface WordVoteAlternative {
+  wordBoxes: OcrWordBox[];
+  lineBoxes: OcrLineBox[];
+}
+
+/**
+ * Votes between Tesseract passes at spatially matched word positions.
+ * Geometry and line order always come from the primary pass; only a word with a
+ * clearly higher recognition confidence can replace its text.
+ */
+export function mergeWordLevelOcrCandidates(
+  primaryText: string,
+  primaryLines: OcrLineBox[],
+  primaryWords: OcrWordBox[],
+  alternatives: WordVoteAlternative[]
+): { text: string; lineBoxes: OcrLineBox[]; wordBoxes: OcrWordBox[]; replacements: number } {
+  const lineBoxes = primaryLines.map((line) => ({ ...line }));
+  const wordBoxes = primaryWords.map((word) => ({ ...word }));
+  let text = primaryText;
+  let replacements = 0;
+  if (alternatives.length === 0 || lineBoxes.length === 0 || wordBoxes.length === 0) {
+    return { text, lineBoxes, wordBoxes, replacements };
+  }
+
+  for (let li = 0; li < lineBoxes.length; li += 1) {
+    const line = lineBoxes[li];
+    const lineHeight = Math.max(8, line.y1 - line.y0);
+    const centerY = (line.y0 + line.y1) / 2;
+    const primaryIndices = wordBoxes
+      .map((word, index) => ({ word, index }))
+      .filter(({ word }) =>
+        Math.abs((word.lineY0 + word.lineY1) / 2 - centerY) <= Math.max(7, lineHeight * 0.55)
+      )
+      .sort((a, b) => a.word.x0 - b.word.x0);
+    const tokens = line.text.trim().split(/\s+/).filter(Boolean);
+    // Never rebuild a line if the primary OCR text and its geometry disagree.
+    if (tokens.length === 0 || tokens.length !== primaryIndices.length) continue;
+
+    let changed = false;
+    for (let wi = 0; wi < primaryIndices.length; wi += 1) {
+      const primary = wordBoxes[primaryIndices[wi].index];
+      let selected = primary;
+      let selectedScore = primary.confidence;
+      const primaryCx = (primary.x0 + primary.x1) / 2;
+      const primaryCy = (primary.y0 + primary.y1) / 2;
+      const primaryWidth = Math.max(1, primary.x1 - primary.x0);
+
+      for (const alternative of alternatives) {
+        const matchingLine = alternative.lineBoxes
+          .map((candidate) => ({
+            candidate,
+            dy: Math.abs((candidate.y0 + candidate.y1) / 2 - centerY),
+          }))
+          .sort((a, b) => a.dy - b.dy)[0];
+        if (!matchingLine || matchingLine.dy > Math.max(12, lineHeight * 0.55)) continue;
+        const candidates = alternative.wordBoxes.filter((word) =>
+          Math.abs((word.lineY0 + word.lineY1) / 2 - centerY) <= Math.max(8, lineHeight * 0.6)
+        );
+        let closest: OcrWordBox | undefined;
+        let closestDistance = Infinity;
+        for (const candidate of candidates) {
+          const candidateCx = (candidate.x0 + candidate.x1) / 2;
+          const candidateCy = (candidate.y0 + candidate.y1) / 2;
+          const maxDx = Math.max(10, Math.max(primaryWidth, candidate.x1 - candidate.x0) * 0.75);
+          const maxDy = Math.max(7, lineHeight * 0.4);
+          const dx = Math.abs(candidateCx - primaryCx);
+          const dy = Math.abs(candidateCy - primaryCy);
+          if (dx > maxDx || dy > maxDy) continue;
+          const distance = dx / maxDx + dy / maxDy;
+          if (distance < closestDistance) {
+            closestDistance = distance;
+            closest = candidate;
+          }
+        }
+        if (closest && closest.text.trim() && closest.confidence >= selectedScore + 5) {
+          selected = closest;
+          selectedScore = closest.confidence;
+        }
+      }
+
+      if (selected !== primary && selected.text.trim() !== primary.text.trim()) {
+        wordBoxes[primaryIndices[wi].index] = {
+          ...primary,
+          text: selected.text,
+          confidence: selected.confidence,
+        };
+        tokens[wi] = selected.text;
+        replacements += 1;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      const replacement = tokens.join(' ');
+      const at = text.indexOf(line.text);
+      if (at >= 0) text = text.slice(0, at) + replacement + text.slice(at + line.text.length);
+      lineBoxes[li] = { ...line, text: replacement };
+    }
+  }
+
+  return { text, lineBoxes, wordBoxes, replacements };
+}
+
 function cleanOcrOutputText(raw: string): string {
   const { text: repaired } = applyConservativeOcrRepairs(raw);
   const normalized = repaired
@@ -1701,6 +1805,8 @@ export async function recognizeWithTesseractPool(
   let bestPsm = `PSM.AUTO(${activeTessLang})`;
   let bestOrientation: 0 | 90 | 180 | 270 = 0;
   let activeRecognitionLang = activeTessLang;
+  const wordVoteAlternatives: WordVoteAlternative[] = [];
+  let wordVoteReplacementCount = 0;
 
   // Use the dedicated Yoruba model when the initial English pass finds reliable Yoruba orthography.
   if (activeTessLang === 'eng') {
@@ -1746,7 +1852,11 @@ export async function recognizeWithTesseractPool(
       timeoutMs,
     });
     const pass2Score = scoreOcrCandidate(pass2.text, pass2.confidence);
+    if (pass2.wordBoxes.length > 0 && pass2.lineBoxes.length > 0) {
+      wordVoteAlternatives.push({ wordBoxes: pass2.wordBoxes, lineBoxes: pass2.lineBoxes });
+    }
     if (pass2Score.score > bestScore.score + 2) {
+      wordVoteAlternatives.push({ wordBoxes: best.wordBoxes, lineBoxes: best.lineBoxes });
       best = pass2;
       bestScore = pass2Score;
       bestPsm = `PSM.SINGLE_BLOCK(${activeRecognitionLang})`;
@@ -1797,7 +1907,11 @@ export async function recognizeWithTesseractPool(
           timeoutMs,
         });
         const candidateScore = scoreOcrCandidate(candidate.text, candidate.confidence);
+        if (candidate.wordBoxes.length > 0 && candidate.lineBoxes.length > 0) {
+          wordVoteAlternatives.push({ wordBoxes: candidate.wordBoxes, lineBoxes: candidate.lineBoxes });
+        }
         if (candidateScore.score > bestScore.score + 2) {
+          wordVoteAlternatives.push({ wordBoxes: best.wordBoxes, lineBoxes: best.lineBoxes });
           best = candidate;
           bestScore = candidateScore;
           basePrep = candidatePrep;
@@ -1807,6 +1921,20 @@ export async function recognizeWithTesseractPool(
         if ((err as { name?: string })?.name === 'AbortError') throw err;
         // Keep earlier candidate if one local preprocessing strategy errors.
       }
+    }
+  }
+
+  // Merge aligned word candidates before orientation recovery; all candidates share page coordinates.
+  if (wordVoteAlternatives.length > 0 && best.wordBoxes.length > 0 && best.lineBoxes.length > 0) {
+    const voted = mergeWordLevelOcrCandidates(
+      best.text, best.lineBoxes, best.wordBoxes, wordVoteAlternatives
+    );
+    best.text = voted.text;
+    best.lineBoxes = voted.lineBoxes;
+    best.wordBoxes = voted.wordBoxes;
+    wordVoteReplacementCount = voted.replacements;
+    if (wordVoteReplacementCount > 0) {
+      bestScore = scoreOcrCandidate(best.text, best.confidence);
     }
   }
 
@@ -2038,6 +2166,9 @@ export async function recognizeWithTesseractPool(
   }
   if (bestScore.alnumChars < 15) {
     warnings.push('OCR extracted minimal readable text from this page.');
+  }
+  if (wordVoteReplacementCount > 0) {
+    warnings.push(`Confidence voting selected ${wordVoteReplacementCount} higher-confidence word(s) across local Tesseract passes.`);
   }
   if (uncertainSpans.length > 0) {
     warnings.push(

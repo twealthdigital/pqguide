@@ -13,7 +13,7 @@ import {
   linkMultiPageTables,
 } from '../src/services/intelligence/advancedTableExtractor.ts';
 import { extractMathFormulasAdvanced, injectInlineLatexIntoText } from '../src/services/intelligence/mathFormulaEngine.ts';
-import { scoreOcrCandidate, recognizeWithTesseractPool, getTesseractRecognizeCallCount, resetTesseractRecognizeCallCount } from '../src/services/intelligence/ocrEngine.ts';
+import { scoreOcrCandidate, recognizeWithTesseractPool, getTesseractRecognizeCallCount, resetTesseractRecognizeCallCount, mergeWordLevelOcrCandidates } from '../src/services/intelligence/ocrEngine.ts';
 import { applyConservativeOcrRepairs } from '../src/services/intelligence/ocrRouter.ts';
 import {
   classifyDiagramTypeFromSignals,
@@ -76,6 +76,28 @@ describe('Advanced Academic Document Scanning Modules', () => {
       prep.qualityMetrics.actionableWarnings && prep.qualityMetrics.actionableWarnings.length >= 1,
       'Expected actionable warnings on poor scan quality'
     );
+  });
+
+  test('1d. Word-level Tesseract voting selects stronger spatial matches without moving canonical boxes', () => {
+    const primaryLine = { text: 'CSC 3O4 exam', confidence: 60, x0: 10, y0: 20, x1: 180, y1: 44 };
+    const primaryWords = [
+      { text: 'CSC', confidence: 60, x0: 10, y0: 21, x1: 47, y1: 43, lineY0: 20, lineY1: 44 },
+      { text: '3O4', confidence: 48, x0: 60, y0: 21, x1: 94, y1: 43, lineY0: 20, lineY1: 44 },
+      { text: 'exam', confidence: 82, x0: 108, y0: 21, x1: 180, y1: 43, lineY0: 20, lineY1: 44 },
+    ];
+    const voted = mergeWordLevelOcrCandidates('CSC 3O4 exam', [primaryLine], primaryWords, [{
+      lineBoxes: [{ ...primaryLine, confidence: 86, text: 'CSC 304 exam' }],
+      wordBoxes: [
+        { ...primaryWords[0], confidence: 80 },
+        { ...primaryWords[1], text: '304', confidence: 91 },
+        { ...primaryWords[2], confidence: 70 },
+      ],
+    }]);
+    assert.equal(voted.text, 'CSC 304 exam');
+    assert.equal(voted.replacements, 1);
+    assert.equal(voted.wordBoxes[1].x0, 60);
+    assert.equal(voted.wordBoxes[1].x1, 94);
+    assert.equal(voted.wordBoxes[1].confidence, 91);
   });
 
   test('1b. Conservative local OCR repairs fix numeric context and known exam vocabulary only', () => {
