@@ -28,6 +28,7 @@ export type OcrEngineMode = 'auto' | 'surya' | 'tesseract' | 'hybrid';
 
 export interface ClientOcrCapabilities {
   ok: boolean;
+  pix2text?: { available: boolean };
   surya: {
     available: boolean;
     mode: 'surya_http' | 'datalab_api' | 'surya_cli' | 'unavailable';
