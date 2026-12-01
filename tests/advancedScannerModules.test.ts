@@ -349,6 +349,25 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.ok(formulas.some((f) => f.uncertain === true), 'Malformed formula must be flagged uncertain');
   });
 
+  test('3a2. Formula boxes can be rebuilt from word coordinates when line boxes are missing', async () => {
+    const formulas = await extractMathFormulasAdvanced({
+      text: 'Solve x = 2',
+      pageNumber: 3,
+      wordBoxes: [
+        { text: 'Solve', confidence: 96, x0: 10, y0: 20, x1: 48, y1: 34, lineY0: 20, lineY1: 34 },
+        { text: 'x', confidence: 95, x0: 55, y0: 20, x1: 64, y1: 34, lineY0: 20, lineY1: 34 },
+        { text: '=', confidence: 95, x0: 68, y0: 20, x1: 80, y1: 34, lineY0: 20, lineY1: 34 },
+        { text: '2', confidence: 95, x0: 85, y0: 20, x1: 95, y1: 34, lineY0: 20, lineY1: 34 },
+      ],
+    });
+    const formula = formulas.find((item) => item.rawText === 'x = 2');
+    assert.ok(formula?.bbox, 'formula should have a recoverable page region');
+    assert.equal(formula.bbox.x, 55);
+    assert.equal(formula.bbox.y, 20);
+    assert.equal(formula.bbox.width, 40);
+    assert.equal(formula.bbox.height, 14);
+  });
+
   test('3b. Fraction OCR handles inline, grouped, stacked and Unicode fractions safely', async () => {
     const parsed = await extractMathFormulasAdvanced({
       text: [
