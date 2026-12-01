@@ -31,7 +31,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
 
     if (block.kind === 'formula') {
       const latex = block.latex || block.text || '';
-      return <div key={block.id} className="my-3 overflow-x-auto text-center text-black" style={style}>
+      return <div key={block.id} className="my-3 w-full max-w-full overflow-x-hidden text-center text-black" style={style}>
         {latex ? <KatexFormula latex={latex} displayMode={block.displayMode !== false} /> : null}
       </div>;
     }
@@ -45,8 +45,8 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
     }
     if (block.kind === 'table' && block.table) {
       const table = block.table;
-      return <div key={block.id} className="my-3 overflow-x-auto">
-        <table className="w-full border-collapse text-sm text-black">
+      return <div key={block.id} className="my-3 w-full max-w-full overflow-x-hidden">
+        <table className="w-full table-fixed border-collapse text-sm text-black">
           <tbody>
             {[[...(table.headers || [])], ...(table.rows || [])].map((row, ri) => <tr key={ri}>
               {row.map((cell, ci) => <td key={ci} contentEditable={editing} suppressContentEditableWarning
@@ -74,7 +74,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
         {editing ? 'Finish editing' : 'Edit document'}
       </button>
     </div>
-    <article className="mx-auto min-h-[800px] w-full max-w-[794px] bg-white px-[7.5%] py-[6%] text-neutral-900 shadow-sm ring-1 ring-neutral-200"
+    <article className="mx-0 min-h-[800px] w-full max-w-none bg-white px-[4%] py-[4%] text-neutral-900 shadow-sm ring-1 ring-neutral-200"
       style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
       {hasStructuredBlocks ? blocks.map(renderBlock) : (
         <div contentEditable={editing} suppressContentEditableWarning spellCheck={false}
@@ -104,7 +104,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
         </div>
       ))}
       {!hasStructuredBlocks && page.formulas?.map(formula => (
-        <div key={formula.id} className="my-3 overflow-x-auto text-center">
+        <div key={formula.id} className="my-3 w-full max-w-full overflow-x-hidden text-center">
           {formula.latex ? <KatexFormula latex={formula.latex} displayMode={formula.displayMode} /> : formula.rawText}
         </div>
       ))}
