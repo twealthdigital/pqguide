@@ -224,14 +224,18 @@ describe('Advanced Academic Document Scanning Modules', () => {
         'CSC/101',
         'Academic session 2024/2025',
         'Date 12/05/2024',
-      ].join('\\n'),
+      ].join('\n'),
       pageNumber: 2,
     });
 
     assert.ok(parsed.some((f) => f.rawText === '1/2' && f.latex === '\\frac{1}{2}'));
-    assert.ok(parsed.some((f) => /\\frac\\{x \\+ 1\\}\\{2\\}/.test(f.latex)));
+    assert.ok(parsed.some((f) => f.latex === '\\frac{x + 1}{2}'));
     assert.equal(
-      parsed.some((f) => /CSC\\/101|2024\\/2025|12\\/05\\/2024/.test(f.rawText)),
+      parsed.some((f) =>
+        f.rawText.includes('CSC/101') ||
+        f.rawText.includes('2024/2025') ||
+        f.rawText.includes('12/05/2024')
+      ),
       false,
       'Course codes and dates must not be extracted as formulas'
     );
@@ -249,8 +253,9 @@ describe('Advanced Academic Document Scanning Modules', () => {
     const inline = injectInlineLatexIntoText(
       'Probability is 1/2; course CSC/101, session 2024/2025.'
     );
-    assert.match(inline, /\\$\\\\frac\\{1\\}\\{2\\}\\$/);
-    assert.doesNotMatch(inline, /\\\\frac\\{CSC|\\\\frac\\{2024/);
+    assert.ok(inline.includes('$\\frac{1}{2}$'));
+    assert.equal(inline.includes('\\frac{CSC'), false);
+    assert.equal(inline.includes('\\frac{2024'), false);
   });
 
   test('3c. OCR candidate scoring recognises concise equation-heavy output', () => {
