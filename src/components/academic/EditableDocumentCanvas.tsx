@@ -3,10 +3,9 @@ import type { ExtractedPageContent, ReconstructedBlock } from '../../core/types'
 import { KatexFormula } from './AcademicContentRenderer';
 
 /**
- * Editable reconstruction on a real portrait document canvas.
- * OCR coordinates are mapped back into page space so columns, headers,
- * tables and question positions stay aligned instead of flowing across
- * the available browser width.
+ * Re-types recognized content as a single-column document.
+ * Source coordinates are intentionally not used for positioning: each OCR
+ * line occupies its own normal-flow row, preventing collisions and scrollbars.
  */
 export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = ({ page }) => {
   const [editing, setEditing] = useState(false);
@@ -15,86 +14,72 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
     [page.blocks],
   );
 
-  const pageWidth = Math.max(1, page.pageWidth || page.sourcePageWidth || 794);
-  const pageHeight = Math.max(1, page.pageHeight || page.sourcePageHeight || Math.round(pageWidth * 1.4142));
-  const hasPositionedBlocks = blocks.some(block => Boolean(block.bbox));
-  const scale = 794 / pageWidth;
-
-  const positionStyle = (block: ReconstructedBlock): React.CSSProperties => {
-    const box = block.bbox;
-    if (!box) return {};
-    return {
-      position: 'absolute',
-      left: `${(box.x / pageWidth) * 100}%`,
-      top: `${(box.y / pageHeight) * 100}%`,
-      width: `${Math.min(100, (box.width / pageWidth) * 100)}%`,
-      minHeight: `${(box.height / pageHeight) * 100}%`,
-      margin: 0,
-      fontSize: block.fontSizeEstimate ? Math.max(6, Math.min(24, block.fontSizeEstimate * scale)) : undefined,
-    };
-  };
-
   const renderBlock = (block: ReconstructedBlock) => {
-    const positioned = Boolean(block.bbox);
-    const style: React.CSSProperties = {
-      ...(positioned ? positionStyle(block) : {}),
+    const baseStyle: React.CSSProperties = {
       textAlign: block.alignment || 'left',
-      lineHeight: block.lineSpacingPx
-        ? Math.max(1.05, Math.min(2.1, block.lineSpacingPx / Math.max(12, block.fontSizeEstimate || 14)))
-        : 1.25,
-      fontSize: !positioned && block.fontSizeEstimate ? Math.max(8, Math.min(24, block.fontSizeEstimate * scale)) : undefined,
+      lineHeight: 1.65,
+      margin: '0 0 0.8em',
+      padding: '0.08em 0',
+      fontSize: block.fontSizeEstimate
+        ? `clamp(9px, ${Math.max(8, Math.min(16, block.fontSizeEstimate * 0.72))}px, 16px)`
+        : undefined,
       fontWeight: block.bold || block.kind === 'heading' ? 700 : 400,
       fontStyle: block.italic ? 'italic' : 'normal',
       textDecoration: block.underline ? 'underline' : 'none',
       color: block.textColor || '#171717',
       whiteSpace: 'pre-wrap',
       overflowWrap: 'anywhere',
+      wordBreak: 'normal',
+      maxWidth: '100%',
+      minWidth: 0,
     };
-    const commonClass = positioned ? 'absolute' : 'relative';
 
     if (block.kind === 'formula') {
       const latex = block.latex || block.text || '';
-      return <div key={block.id} className={`${commonClass} text-center text-black`} style={style}>
+      return <div key={block.id} className="my-3 w-full min-w-0 overflow-hidden text-center text-black"
+        style={{ ...baseStyle, textAlign: 'center' }}>
         {latex ? <KatexFormula latex={latex} displayMode={block.displayMode !== false} /> : null}
       </div>;
     }
+
     if (block.kind === 'diagram' || block.kind === 'logo') {
       const asset = block.diagram;
       const src = asset?.dataUrl || asset?.originalCropDataUrl || block.originalCropDataUrl;
-      return src ? <figure key={block.id} className={`${commonClass} m-0 flex justify-center`} style={style}>
-        <img src={src} alt={asset?.caption || block.label || 'Document illustration'} className="h-full max-h-full max-w-full object-contain" />
-      </figure> : block.text ? <p key={block.id} className={commonClass} style={style}>{block.text}</p> : null;
+      return src ? <figure key={block.id} className="my-4 flex w-full justify-center">
+        <img src={src} alt={asset?.caption || block.label || 'Document illustration'}
+          className="h-auto max-h-56 max-w-full object-contain" />
+      </figure> : block.text ? <p key={block.id} style={baseStyle}>{block.text}</p> : null;
     }
+
     if (block.kind === 'table' && block.table) {
       const table = block.table;
-      return <div key={block.id} className={`${commonClass} overflow-hidden`} style={style}>
-        <table className="h-full w-full table-fixed border-collapse text-[0.78em] text-black">
-          <tbody>
-            {[[...(table.headers || [])], ...(table.rows || [])].map((row, ri) => <tr key={ri}>
-              {row.map((cell, ci) => <td key={ci} contentEditable={editing} suppressContentEditableWarning
-                className="border border-neutral-700 px-1 py-0.5 align-top">{cell}</td>)}
-            </tr>)}
-          </tbody>
+      const rows = [...(table.headers?.length ? [table.headers] : []), ...(table.rows || [])];
+      return <div key={block.id} className="my-3 w-full min-w-0 max-w-full overflow-hidden">
+        <table className="w-full max-w-full table-fixed border-collapse text-[11px] leading-relaxed text-black">
+          <tbody>{rows.map((row, ri) => <tr key={ri}>
+            {row.map((cell, ci) => <td key={ci} contentEditable={editing} suppressContentEditableWarning
+              className="border border-neutral-500 px-2 py-1 align-top whitespace-normal break-words">{cell}</td>)}
+          </tr>)}</tbody>
         </table>
       </div>;
     }
 
     const text = block.text || block.label || '';
     if (!text.trim()) return null;
-    const Tag = block.kind === 'heading' ? (block.headingLevel === 1 ? 'h1' : block.headingLevel === 3 ? 'h3' : 'h2') : 'p';
+    const Tag = block.kind === 'heading'
+      ? (block.headingLevel === 1 ? 'h1' : block.headingLevel === 3 ? 'h3' : 'h2')
+      : 'p';
+
     return <Tag key={block.id} contentEditable={editing} suppressContentEditableWarning
-      spellCheck={false} style={style} className={`${commonClass} ${positioned ? '' : 'my-1'}`}>
-      {block.spans?.length ? block.spans.map((span, index) => <span key={index}
-        style={{ fontWeight: span.bold ? 700 : undefined, fontStyle: span.italic ? 'italic' : undefined, textDecoration: span.underline ? 'underline' : undefined }}>{span.text}</span>) : text}
+      spellCheck={false} style={baseStyle}
+      className={block.kind === 'heading' ? 'my-3 w-full break-words font-semibold' : 'w-full break-words'}>
+      {block.spans?.length
+        ? block.spans.map((span, index) => <span key={index}
+          style={{ fontWeight: span.bold ? 700 : undefined, fontStyle: span.italic ? 'italic' : undefined,
+            textDecoration: span.underline ? 'underline' : undefined }}>{span.text}</span>)
+        : text}
     </Tag>;
   };
-
-  const fallbackContent = !blocks.length ? (
-    <div contentEditable={editing} suppressContentEditableWarning spellCheck={false}
-      className="whitespace-pre-wrap break-words text-[10px] leading-[1.3]">
-      {page.text || ''}
-    </div>
-  ) : null;
 
   return <section className="w-full min-w-0">
     <div className="mb-3 flex justify-end">
@@ -104,22 +89,22 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
       </button>
     </div>
     <div className="mx-auto w-full max-w-[794px]">
-      <article
-        className="relative w-full overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-neutral-200"
-        style={{ aspectRatio: `${pageWidth} / ${pageHeight}`, fontFamily: 'Arial, Helvetica, sans-serif' }}
-      >
+      <article className="mx-auto min-h-[1123px] w-full bg-white px-[8%] py-[7%] text-neutral-900 shadow-sm ring-1 ring-neutral-200"
+        style={{ fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 12 }}>
         {blocks.length ? (
-          hasPositionedBlocks ? blocks.map(renderBlock) : (
-            <div className="absolute inset-[5%]">
-              <div className={page.columnCount && page.columnCount > 1 ? 'grid h-full grid-cols-2 gap-[5%]' : 'block'}>
-                {blocks.map(block => <div key={block.id} className="min-w-0">{renderBlock(block)}</div>)}
-              </div>
-            </div>
-          )
-        ) : fallbackContent}
+          <div className="flex w-full min-w-0 flex-col items-stretch">
+            {blocks.map(renderBlock)}
+          </div>
+        ) : (
+          <div contentEditable={editing} suppressContentEditableWarning spellCheck={false}
+            className="w-full whitespace-pre-wrap break-words text-[12px] leading-[1.7]">
+            {page.text || ''}
+          </div>
+        )}
         {!blocks.length && page.diagrams?.filter(asset => asset.dataUrl || asset.originalCropDataUrl).map(asset => (
-          <figure key={asset.id} className="my-3 flex justify-center">
-            <img src={asset.dataUrl || asset.originalCropDataUrl} alt={asset.caption || 'Document illustration'} className="max-h-[35%] max-w-full object-contain" />
+          <figure key={asset.id} className="my-4 flex justify-center">
+            <img src={asset.dataUrl || asset.originalCropDataUrl} alt={asset.caption || 'Document illustration'}
+              className="h-auto max-h-56 max-w-full object-contain" />
           </figure>
         ))}
       </article>
