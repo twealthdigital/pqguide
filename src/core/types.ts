@@ -1059,6 +1059,9 @@ export interface ExtractedPageContent {
     y1: number;
     lineY0?: number;
     lineY1?: number;
+    bold?: boolean;
+    italic?: boolean;
+    pointSize?: number;
     bbox: { x: number; y: number; width: number; height: number };
   }>;
   lineBoxes?: Array<{
