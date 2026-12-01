@@ -181,6 +181,73 @@ const VisualPlaceholder: React.FC<{
   );
 };
 
+type MathFieldElement = HTMLElement & { value: string };
+
+const FormulaMathField: React.FC<{
+  value: string;
+  onChange: (value: string) => void;
+}> = ({ value, onChange }) => {
+  const fieldRef = useRef<MathFieldElement | null>(null);
+  const changeRef = useRef(onChange);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+
+  useEffect(() => {
+    changeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    let active = true;
+    import('mathlive')
+      .then(() => {
+        if (active) setStatus('ready');
+      })
+      .catch(() => {
+        if (active) setStatus('failed');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const field = fieldRef.current;
+    if (status !== 'ready' || !field) return;
+    field.value = value;
+    const handleInput = () => changeRef.current(field.value);
+    field.addEventListener('input', handleInput);
+    return () => field.removeEventListener('input', handleInput);
+  }, [status]);
+
+  if (status === 'ready') {
+    return React.createElement('math-field', {
+      ref: (node: HTMLElement | null) => {
+        fieldRef.current = node as MathFieldElement | null;
+      },
+      className: 'block h-full min-h-6 w-full bg-white text-black',
+      'virtual-keyboard-mode': 'auto',
+      'smart-fence': '',
+      'aria-label': 'Edit mathematical formula',
+      style: {
+        minHeight: '100%',
+        width: '100%',
+        fontSize: 'clamp(10px, 1.35vw, 17px)',
+        color: '#111111',
+        background: '#FFFFFF',
+      },
+    });
+  }
+
+  return (
+    <textarea
+      aria-label="Edit formula in LaTeX"
+      defaultValue={value}
+      onChange={(event) => changeRef.current(event.currentTarget.value)}
+      className="h-full w-full resize-none overflow-hidden bg-white/95 p-0.5 font-mono text-[10px] leading-tight text-[#111]"
+      placeholder={status === 'loading' ? 'Loading math editor…' : 'Enter LaTeX'}
+    />
+  );
+};
+
 const FormulaRegion: React.FC<{
   formula: ExtractedFormula;
   box: Box;
@@ -204,13 +271,7 @@ const FormulaRegion: React.FC<{
       title={uncertain ? 'Formula needs verification' : undefined}
     >
       {editing ? (
-        <textarea
-          aria-label="Edit formula in LaTeX"
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
-          className="h-full w-full resize-none overflow-hidden bg-white/95 p-0.5 font-mono text-[10px] leading-tight text-[#111]"
-          style={{ border: uncertain ? '1px solid #DC2626' : '1px solid #777' }}
-        />
+        <FormulaMathField value={value} onChange={onChange} />
       ) : uncertain ? (
         <div className="h-full w-full border border-dashed border-red-600 bg-white/20" />
       ) : (
