@@ -2568,10 +2568,31 @@ async function processPdfBuffer(params: {
       unifiedW,
       unifiedH
     );
+    const nativePdfMathWordBoxes = isNativePointSpace
+      ? (nativeInspection.placedTokens || []).map((token) => {
+          const box = mapOcrBoxToPageSpace(
+            { x: token.x, y: token.y, width: token.w, height: token.h },
+            ptToUnifiedTx
+          );
+          return {
+            text: token.str,
+            confidence: 100,
+            x0: box.x,
+            y0: box.y,
+            x1: box.x + box.width,
+            y1: box.y + box.height,
+            lineY0: box.y,
+            lineY1: box.y + box.height,
+            bold: token.bold,
+            italic: token.italic,
+          };
+        })
+      : undefined;
+    const formulaWordBoxes = pageSpaceWordBoxes ?? nativePdfMathWordBoxes;
     const baseFormulas = await extractMathFormulasAdvanced({
       text: cleanedPageText,
       pageNumber: pageNo,
-      wordBoxes: pageSpaceWordBoxes,
+      wordBoxes: formulaWordBoxes,
       lineBoxes: pageSpaceLineBoxes,
       adapter: params.mathAdapter,
       pageImage: mathPageImage,
