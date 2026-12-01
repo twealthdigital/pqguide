@@ -132,6 +132,7 @@ export interface ServerHandwritingOcrResult {
 
 export interface OcrCapabilitiesSnapshot {
   ok: true;
+  pix2text: { available: boolean };
   surya: {
     available: boolean;
     mode: SuryaBackendMode;
@@ -702,6 +703,7 @@ export function createSuryaOcrService(deps?: SuryaServiceDeps) {
 
   function detectCapabilities(localLanguages: string[] = ['eng']): OcrCapabilitiesSnapshot {
     const suryaUrlCheck = validateConfiguredServiceUrl(env.SURYA_OCR_URL);
+    const pix2textUrlCheck = validateConfiguredServiceUrl(env.PIX2TEXT_SERVICE_URL);
     const datalabKey = env.DATALAB_API_KEY?.trim();
     const cliBin = env.SURYA_PYTHON_BIN?.trim();
 
@@ -746,6 +748,7 @@ export function createSuryaOcrService(deps?: SuryaServiceDeps) {
 
     return {
       ok: true,
+      pix2text: { available: pix2textUrlCheck.valid },
       surya: {
         available: suryaMode !== 'unavailable',
         mode: suryaMode,
