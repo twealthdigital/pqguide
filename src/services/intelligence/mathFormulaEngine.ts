@@ -266,6 +266,18 @@ function extract2DMathFromWordBoxes(
 
   const formulas: ExtractedFormula[] = [];
   let seq = 1;
+  const isMathFractionComponent = (value: string): boolean => {
+    const compact = value.replace(/\s+/g, '');
+    if (
+      !compact ||
+      compact.length > 24 ||
+      !/^[A-Za-z0-9α-ωΑ-Ω⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉+\-*/()^_=]+$/.test(compact)
+    ) {
+      return false;
+    }
+    if (/^[A-Za-z]{3,}$/.test(compact)) return false;
+    return /\d|^[A-Za-z]{1,2}$|[+\-*/^_=()]/.test(compact);
+  };
 
   // 1. Check pairs of vertically adjacent short bands for stacked fractions (numerator above denominator)
   for (let i = 0; i + 1 < bands.length; i += 1) {
@@ -292,12 +304,8 @@ function extract2DMathFromWordBoxes(
       overlapX / minWidth >= 0.45 &&
       vertGap >= 1 &&
       vertGap <= avgH * 1.3 &&
-      topStr.length <= 24 &&
-      botStr.length <= 24 &&
-      /[A-Za-z0-9]/.test(topStr) &&
-      /[A-Za-z0-9]/.test(botStr) &&
-      (/^[A-Za-z0-9+\-*/()]+$/.test(topStr.replace(/\s+/g, '')) ||
-        /^[A-Za-z0-9+\-*/()]+$/.test(botStr.replace(/\s+/g, '')))
+      isMathFractionComponent(topStr) &&
+      isMathFractionComponent(botStr)
     ) {
       const meanConf =
         [...topBand, ...botBand].reduce((s, w) => s + w.confidence, 0) /
