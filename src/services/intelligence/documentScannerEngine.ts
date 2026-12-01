@@ -84,6 +84,7 @@ import {
 import { detectSignaturesAndStamps } from './signatureStampDetector';
 import { analyzeDocumentLanguages } from './languageDetector';
 import {
+  createPix2TextMathAdapter,
   extractMathFormulasAdvanced,
   injectInlineLatexIntoText,
   type MathOcrAdapter,
@@ -3007,14 +3008,18 @@ export async function scanSingleAcademicInput(
   const ocrRunner = options?.ocrRunner ?? defaultBrowserOcrRunner;
   const effectiveVisionFallback: VisionFallbackMode = options?.visionFallback ?? 'off';
   let effectiveHandwritingAdapter = options?.handwritingAdapter;
-  if (!effectiveHandwritingAdapter && typeof window !== 'undefined') {
+  let effectiveMathAdapter = options?.mathAdapter;
+  if ((!effectiveHandwritingAdapter || !effectiveMathAdapter) && typeof window !== 'undefined') {
     try {
       const caps = await queryServerOcrCapabilities();
-      if (caps?.handwriting?.available) {
+      if (!effectiveHandwritingAdapter && caps?.handwriting?.available) {
         effectiveHandwritingAdapter = createBackendHandwritingAdapter();
       }
+      if (!effectiveMathAdapter && caps?.pix2text?.available) {
+        effectiveMathAdapter = createPix2TextMathAdapter();
+      }
     } catch {
-      // Optional backend HTR capability lookup never blocks offline scan
+      // Optional OCR capabilities never block local scanning.
     }
   }
   const moduleReports: ScannerModuleRunReport[] = [];
@@ -3842,7 +3847,7 @@ export async function scanSingleAcademicInput(
       language: options?.language,
       onProgress: options?.onProgress,
       handwritingAdapter: effectiveHandwritingAdapter,
-      mathAdapter: options?.mathAdapter,
+      mathAdapter: effectiveMathAdapter,
       omrTemplate: options?.omrTemplate,
     });
     pages = pdfOut.pages;
