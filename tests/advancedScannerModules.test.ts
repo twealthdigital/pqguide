@@ -268,7 +268,7 @@ describe('Advanced Academic Document Scanning Modules', () => {
     assert.equal(inline.includes('\\frac{2024'), false);
 
     const unicodeFractions = await extractMathFormulasAdvanced({
-      text: '½\\n⅓',
+      text: '½\n⅓',
       pageNumber: 5,
     });
     assert.ok(unicodeFractions.some((f) => f.latex === '\\frac{1}{2}'));
