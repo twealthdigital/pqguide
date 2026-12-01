@@ -1460,6 +1460,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                                 <p className="text-center text-sm text-[#686C78] py-10">
                                   Original file preview is unavailable.
                                 </p>
+                              )}
                             </div>
             </div>
             <div className={previewMode === 'extracted' ? 'space-y-6' : 'hidden'}>
@@ -1486,7 +1487,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                                 />
                               )}
                             </div>
-                          )}
             </div>
           </div>
         )}
