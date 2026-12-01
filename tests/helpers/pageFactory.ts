@@ -34,6 +34,14 @@ export const PAGE_KINDS: PageKind[] = [
 ];
 
 export type DegradeVariant = 'flat' | 'rotate2' | 'perspective' | 'shadow' | 'jpeg35' | 'lowres';
+export type RealisticDegradeVariant =
+  | 'phone_perspective_shadow' | 'hard_shadow' | 'crease_fold' | 'curved_page'
+  | 'faded_print' | 'heavy_jpeg' | 'motion_blur' | 'skew_2deg'
+  | 'dark_border_fingers' | 'lowres_600';
+export const REALISTIC_DEGRADE_VARIANTS: RealisticDegradeVariant[] = [
+  'phone_perspective_shadow','hard_shadow','crease_fold','curved_page','faded_print',
+  'heavy_jpeg','motion_blur','skew_2deg','dark_border_fingers','lowres_600',
+];
 
 export const DEGRADE_VARIANTS: DegradeVariant[] = ['flat', 'rotate2', 'perspective', 'shadow', 'jpeg35', 'lowres'];
 
@@ -63,7 +71,7 @@ export interface BasePage {
 
 export interface TestPage {
   name: PageKind;
-  variant: DegradeVariant;
+  variant: DegradeVariant | RealisticDegradeVariant;
   fileName: string;
   mimeType: 'image/png' | 'image/jpeg';
   bytes: Uint8Array;
@@ -465,6 +473,95 @@ function shadowRgb(src: Uint8Array, w: number, h: number): Uint8Array {
       out[o + 2] = Math.round(src[o + 2] * f);
     }
   }
+  return out;
+}
+
+
+function hardShadowRgb(src: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(src.length);
+  for (let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const f=Math.max(0.34,(1-0.3*x/w-0.12*y/h)*(x>w*0.56&&y>h*0.16?0.48:1)*(x>w*0.48?0.84:1));
+    const o=(y*w+x)*3; for(let c=0;c<3;c++) out[o+c]=Math.round(src[o+c]*f);
+  }
+  return out;
+}
+function creaseFoldRgb(src: Uint8Array, w: number, h: number): Uint8Array {
+  const out=new Uint8Array(src.length);
+  const g=(d:number,s:number)=>Math.exp(-(d*d)/(2*s*s));
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const vx=x-w*0.49,hy=y-h*0.57;
+    const f=Math.max(0.3,Math.min(1.08,(1-0.54*g(vx,7)-0.14*g(vx-13,4)+0.08*g(vx+9,3))*(1-0.44*g(hy,6)-0.12*g(hy+12,4)+0.06*g(hy-10,3))));
+    const o=(y*w+x)*3; for(let c=0;c<3;c++) out[o+c]=Math.max(0,Math.min(255,Math.round(src[o+c]*f)));
+  }
+  return out;
+}
+function curvedPageRgb(src: Uint8Array, w: number, h: number): Uint8Array {
+  const out=new Uint8Array(w*h*3), amplitude=Math.max(12,Math.min(34,h*0.018));
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const shift=amplitude*Math.sin(Math.PI*x/Math.max(1,w-1));
+    sampleRgb(src,w,h,x,y+shift,out,(y*w+x)*3,[255,255,255]);
+  }
+  return out;
+}
+function fadedPrintRgb(src: Uint8Array): Uint8Array {
+  const out=new Uint8Array(src.length);
+  for(let i=0;i<src.length;i++) out[i]=Math.max(0,Math.min(255,Math.round(246-(246-src[i])*0.42)));
+  return out;
+}
+function motionBlurRgb(src: Uint8Array,w:number,h:number): Uint8Array {
+  const out=new Uint8Array(src.length), sample=new Uint8Array(3);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const a=[0,0,0];
+    for(let tap=-3;tap<=3;tap++) {
+      sampleRgb(src,w,h,x+tap,y+tap*0.32,sample,0,[255,255,255]);
+      for(let c=0;c<3;c++) a[c]+=sample[c];
+    }
+    const o=(y*w+x)*3; for(let c=0;c<3;c++) out[o+c]=Math.round(a[c]/7);
+  }
+  return out;
+}
+function darkBorderFingersRgb(src: Uint8Array,w:number,h:number): Uint8Array {
+  const out=src.slice(), fingers=[{cx:22,cy:h*0.3,rx:30,ry:h*0.075},{cx:w-18,cy:h*0.72,rx:31,ry:h*0.065}];
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const o=(y*w+x)*3;
+    if(x<22||x>=w-22||y<18||y>=h-18) for(let c=0;c<3;c++) out[o+c]=Math.round(out[o+c]*0.38);
+    for(const f of fingers) {
+      const dx=(x-f.cx)/f.rx,dy=(y-f.cy)/f.ry;
+      if(dx*dx+dy*dy<=1){out[o]=164;out[o+1]=113;out[o+2]=89;}
+    }
+  }
+  return out;
+}
+export async function degradeRealisticPage(base:BasePage,variant:RealisticDegradeVariant):Promise<TestPage>{
+  const {width:w,height:h}=base; let bytes:Uint8Array; let mimeType:TestPage['mimeType']='image/png';
+  let imageWidth=w,imageHeight=h;
+  const encode=async(rgb:Uint8Array)=>new Uint8Array(await sharp(Buffer.from(rgb),{raw:{width:w,height:h,channels:3}}).png().toBuffer());
+  switch(variant){
+    case 'phone_perspective_shadow': {
+      const photo=shadowRgb(perspectiveRgb(base.rgb,w,h),w,h);
+      bytes=new Uint8Array(await sharp(Buffer.from(photo),{raw:{width:w,height:h,channels:3}}).jpeg({quality:68,mozjpeg:true}).toBuffer());
+      mimeType='image/jpeg'; break;
+    }
+    case 'hard_shadow': bytes=await encode(hardShadowRgb(base.rgb,w,h)); break;
+    case 'crease_fold': bytes=await encode(creaseFoldRgb(base.rgb,w,h)); break;
+    case 'curved_page': bytes=await encode(curvedPageRgb(base.rgb,w,h)); break;
+    case 'faded_print': bytes=await encode(fadedPrintRgb(base.rgb)); break;
+    case 'heavy_jpeg':
+      bytes=new Uint8Array(await sharp(Buffer.from(base.pngBytes)).jpeg({quality:12,mozjpeg:true}).toBuffer()); mimeType='image/jpeg'; break;
+    case 'motion_blur': bytes=await encode(motionBlurRgb(base.rgb,w,h)); break;
+    case 'skew_2deg':
+      bytes=new Uint8Array(await sharp(Buffer.from(base.pngBytes)).rotate(2.1,{background:'#fff'}).png().toBuffer()); break;
+    case 'dark_border_fingers': bytes=await encode(darkBorderFingersRgb(base.rgb,w,h)); break;
+    case 'lowres_600':
+      imageWidth=600; imageHeight=Math.max(1,Math.round(h*imageWidth/w));
+      bytes=new Uint8Array(await sharp(Buffer.from(base.pngBytes)).resize({width:imageWidth,height:imageHeight,kernel:'lanczos3'}).png().toBuffer()); break;
+  }
+  return {name:base.name,variant,fileName:`${base.name}__real_${variant}.${mimeType==='image/jpeg'?'jpg':'png'}`,
+    mimeType,bytes,width:w,height:h,imageWidth,imageHeight,truthBlocks:base.truthBlocks,truthFigureBoxes:base.truthFigureBoxes};
+}
+export async function buildRealisticTestPages():Promise<TestPage[]>{
+  const out:TestPage[]=[];
+  for(const kind of PAGE_KINDS){const base=await createBasePage(kind);for(const v of REALISTIC_DEGRADE_VARIANTS)out.push(await degradeRealisticPage(base,v));}
   return out;
 }
 

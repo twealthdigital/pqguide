@@ -17,7 +17,7 @@ import {
   textAccuracy,
   type Box,
 } from './helpers/fidelity.ts';
-import { buildAllTestPages, type TestPage } from './helpers/pageFactory.ts';
+import { buildAllTestPages, buildRealisticTestPages, REALISTIC_DEGRADE_VARIANTS, PAGE_KINDS, type TestPage } from './helpers/pageFactory.ts';
 
 after(async () => {
   await shutdownOcrWorkerPool();
@@ -349,5 +349,44 @@ describe('replica fidelity Batch 2 (page space + perspective title page + tiny-c
     const meanDy = rows.reduce((s, r) => s + r.dy, 0) / rows.length;
     assert.ok(meanDx <= 0.2, `MEAN dx% = ${meanDx.toFixed(2)}% (> 0.2%)`);
     assert.ok(meanDy <= 0.3, `MEAN dy% = ${meanDy.toFixed(2)}% (> 0.3%)`);
+
+  test('scans realistic phone-photo degradations across every page type and reports per-variant metrics', { timeout: 1_800_000 }, async () => {
+    const pages=await buildRealisticTestPages();
+    assert.equal(pages.length,PAGE_KINDS.length*REALISTIC_DEGRADE_VARIANTS.length);
+    const rows:Row[]=[];
+    for(const tp of pages){
+      const out=await scanSingleAcademicInput({name:tp.fileName,type:tp.mimeType,size:tp.bytes.byteLength,bytes:tp.bytes},{bypassCache:true,visionFallback:'off'});
+      const page=out.pages[0]!;
+      assert.ok(page,`${tp.name}/${tp.variant}: missing page 1`);
+      const decoded=dataUrlToUint8Array(page.originalPageImageUrl);
+      const dims=inspectEncodedImageDimensions(decoded.bytes);
+      assert.ok(dims,`${tp.name}/${tp.variant}: canonical image dimensions missing`);
+      for(const box of collectPageBoxes(page)){
+        assert.ok(box.x>=0&&box.y>=0&&box.width>=0&&box.height>=0&&box.x+box.width<=dims!.width+0.5&&box.y+box.height<=dims!.height+0.5,
+          `${tp.name}/${tp.variant}: box outside canonical page bounds: ${JSON.stringify(box)}`);
+      }
+      const truth=tp.truthBlocks.map(b=>b.text).join(' ');
+      const acc=textAccuracy(truth,stripMarkdownTableSyntax(out.extractedText));
+      const actual=actualTextBlocks(page,tp);
+      const pos=blockPositionError(tp.truthBlocks,actual,tp.width,tp.height);
+      const matches=matchBlocks(tp.truthBlocks,actual);
+      const orderIds=[...matches].sort((a,b)=>actual[a.actualIndex].order-actual[b.actualIndex].order).map(m=>tp.truthBlocks[m.expectedIndex].id);
+      const order=readingOrderScore(tp.truthBlocks.map(b=>b.id),orderIds);
+      const fig=figureMatch(tp.truthFigureBoxes.map(f=>f.bbox),actualFigureBoxes(page,tp));
+      const badness=acc.cer+(1-pos.withinTolShare)+(1-order)+(1-fig.recall)+(1-fig.precision);
+      rows.push({page:tp.name,variant:tp.variant,cer:acc.cer,wer:acc.wer,matched:pos.matchedCount,expected:pos.expectedCount,
+        dx:pos.meanDxPct,dy:pos.meanDyPct,within:pos.withinTolShare,order,figP:fig.precision,figR:fig.recall,figIoU:fig.meanIoU,secs:0,badness});
+    }
+    console.info('\n[Realistic OCR benchmark] per-page results: page | variant | CER% | WER% | blocks | dx% | dy% | within 1.5% | order | figure P/R/IoU');
+    for(const r of rows) console.info(`${r.page} | ${r.variant} | ${pct(r.cer)} | ${pct(r.wer)} | ${r.matched}/${r.expected} | ${r.dx.toFixed(2)} | ${r.dy.toFixed(2)} | ${pct(r.within,0)} | ${r.order.toFixed(2)} | ${r.figP.toFixed(2)}/${r.figR.toFixed(2)}/${r.figIoU.toFixed(2)}`);
+    console.info('\n[Realistic OCR benchmark] variant means');
+    for(const v of REALISTIC_DEGRADE_VARIANTS){
+      const g=rows.filter(r=>r.variant===v),mean=(f:(r:Row)=>number)=>g.reduce((s,r)=>s+f(r),0)/Math.max(1,g.length);
+      console.info(`${v}: CER ${pct(mean(r=>r.cer))}% WER ${pct(mean(r=>r.wer))}% position dx/dy ${mean(r=>r.dx).toFixed(2)}/${mean(r=>r.dy).toFixed(2)}% order ${mean(r=>r.order).toFixed(3)} figures P/R/IoU ${mean(r=>r.figP).toFixed(3)}/${mean(r=>r.figR).toFixed(3)}/${mean(r=>r.figIoU).toFixed(3)}`);
+    }
+    const worst=[...rows].sort((a,b)=>b.badness-a.badness).slice(0,3);
+    console.info('\n[Realistic OCR benchmark] 3 worst cases\n'+worst.map((r,i)=>`${i+1}. ${r.page}/${r.variant}: CER ${pct(r.cer)}% WER ${pct(r.wer)}%, blocks ${r.matched}/${r.expected}, within ${pct(r.within,0)}%, order ${r.order.toFixed(2)}, figures ${r.figP.toFixed(2)}/${r.figR.toFixed(2)}/${r.figIoU.toFixed(2)}`).join('\n'));
+    for(const r of rows) for(const [k,v] of Object.entries(r)) if(typeof v==='number') assert.ok(Number.isFinite(v),`${r.page}/${r.variant}: ${k} is not finite`);
+  });
   });
 });
