@@ -1288,7 +1288,37 @@ export async function extractRasterDiagramsFromGrayscale(params: {
         return t.text.trim().length > 2;
       });
 
+    // A connected component that contains substantial recognized text is a text region,
+    // not an image. Keep its content in the OCR text stream instead of turning whole
+    // headings, circulars, or paragraphs into screenshot-like diagram crops.
+    const wordsInside = (wordBoxes ?? []).filter((token) => {
+      const cx = (token.x0 + token.x1) / 2;
+      const cy = (token.y0 + token.y1) / 2;
+      return cx >= c.minX / scale && cx <= (c.maxX + 1) / scale &&
+        cy >= c.minY / scale && cy <= (c.maxY + 1) / scale;
+    });
+    const linesInside = (lineBoxes ?? []).filter((token) => {
+      const cx = (token.x0 + token.x1) / 2;
+      const cy = (token.y0 + token.y1) / 2;
+      return cx >= c.minX / scale && cx <= (c.maxX + 1) / scale &&
+        cy >= c.minY / scale && cy <= (c.maxY + 1) / scale;
+    });
+    const recognizedWordCount = wordsInside.reduce(
+      (sum, token) => sum + (token.text.match(/[\\p{L}\\p{N}]+/gu)?.length ?? 0), 0
+    );
+    const isTextDenseRegion = recognizedWordCount >= 8 || linesInside.length >= 3;
+
+    // Long dark strokes touching the page boundary are commonly scan borders,
+    // shadows, or torn-page artefacts; never preserve them as document figures.
+    const touchesPageEdge =
+      c.minX <= aw * 0.012 || c.minY <= ah * 0.012 ||
+      c.maxX >= aw * 0.988 || c.maxY >= ah * 0.988;
+    const isPageEdgeArtefact = touchesPageEdge &&
+      (cw >= aw * 0.52 || ch >= ah * 0.42);
+
     const isDiagramComp =
+      !isTextDenseRegion &&
+      !isPageEdgeArtefact &&
       cw >= Math.max(26, aw * 0.08) &&
       ch >= Math.max(22, ah * 0.045) &&
       fillRatio >= 0.015 &&
