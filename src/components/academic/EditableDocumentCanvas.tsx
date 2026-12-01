@@ -9,6 +9,62 @@ import { KatexFormula } from './AcademicContentRenderer';
 
 type Box = { x: number; y: number; width: number; height: number };
 
+type PositionedTextBox = {
+  key: string;
+  text: string;
+  box: Box;
+  confidence: number;
+  uncertain: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  pointSize?: number;
+};
+
+function groupAdjacentUncertainWords(words: PositionedTextBox[]): PositionedTextBox[] {
+  const ordered = [...words].sort((a, b) => {
+    const ay = a.box.y + a.box.height / 2;
+    const by = b.box.y + b.box.height / 2;
+    return Math.abs(ay - by) > 3 ? ay - by : a.box.x - b.box.x;
+  });
+  const grouped: PositionedTextBox[] = [];
+
+  for (const word of ordered) {
+    const previous = grouped[grouped.length - 1];
+    if (!word.uncertain || !previous?.uncertain) {
+      grouped.push(word);
+      continue;
+    }
+
+    const previousCenterY = previous.box.y + previous.box.height / 2;
+    const wordCenterY = word.box.y + word.box.height / 2;
+    const lineHeight = Math.max(previous.box.height, word.box.height);
+    const gap = word.box.x - (previous.box.x + previous.box.width);
+    const sameLine = Math.abs(previousCenterY - wordCenterY) <= Math.max(4, lineHeight * 0.45);
+    const adjacent = gap >= -lineHeight * 0.2 && gap <= lineHeight * 0.95;
+
+    if (!sameLine || !adjacent) {
+      grouped.push(word);
+      continue;
+    }
+
+    const x0 = Math.min(previous.box.x, word.box.x);
+    const y0 = Math.min(previous.box.y, word.box.y);
+    const x1 = Math.max(previous.box.x + previous.box.width, word.box.x + word.box.width);
+    const y1 = Math.max(previous.box.y + previous.box.height, word.box.y + word.box.height);
+    grouped[grouped.length - 1] = {
+      key: previous.key.startsWith('uncertain-group:')
+        ? previous.key + '|' + word.key
+        : 'uncertain-group:' + previous.key + '|' + word.key,
+      text: '',
+      box: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+      confidence: Math.min(previous.confidence, word.confidence),
+      uncertain: true,
+    };
+  }
+
+  return grouped;
+}
+
 function overlapRatio(a: Box, b: Box): number {
   const width = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
   const height = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
@@ -427,7 +483,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
 
   const formulaBoxes = formulas.flatMap((formula) => formula.bbox ? [formula.bbox] : []);
   const tableBoxes = tables.flatMap((table) => table.bbox ? [table.bbox] : []);
-  const textBoxes = useWordBoxes
+  const rawWordTextBoxes: PositionedTextBox[] = useWordBoxes
     ? textWordBoxes
         .filter((word) => {
           const box = word.bbox || {
@@ -439,7 +495,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
         })
         .map((word, index) => ({
           key: 'word-' + index,
-          text: editedWords['word-' + index] ?? word.text,
+          text: word.text,
           box: word.bbox || {
             x: word.x0, y: word.y0,
             width: word.x1 - word.x0, height: word.y1 - word.y0,
@@ -457,6 +513,13 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
             page.uncertainSpans,
           ),
         }))
+    : [];
+
+  const textBoxes: PositionedTextBox[] = useWordBoxes
+    ? groupAdjacentUncertainWords(rawWordTextBoxes).map((word) => ({
+        ...word,
+        text: editedWords[word.key] ?? (word.uncertain ? '' : word.text),
+      }))
     : fallbackLines
         .filter((line) =>
           !formulaBoxes.some((region) => overlapRatio(line.bbox, region) > 0.5) &&
@@ -467,9 +530,6 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
           text: editedWords['line-' + index] ?? line.text,
           box: line.bbox,
           confidence: line.confidence,
-          bold: undefined,
-          italic: undefined,
-          pointSize: undefined,
           uncertain: isTextUncertain(line.bbox, line.confidence, page.uncertainSpans),
         }));
 
