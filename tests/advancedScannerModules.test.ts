@@ -250,6 +250,16 @@ describe('Advanced Academic Document Scanning Modules', () => {
     });
     assert.ok(stacked.some((f) => f.latex === '\\frac{3}{4}' && f.kind === 'fraction'));
 
+    const proseBoxes = await extractMathFormulasAdvanced({
+      text: '',
+      pageNumber: 4,
+      wordBoxes: [
+        { text: 'Name', confidence: 95, x0: 100, y0: 40, x1: 140, y1: 58, lineY0: 40, lineY1: 58 },
+        { text: 'Student', confidence: 95, x0: 100, y0: 70, x1: 150, y1: 88, lineY0: 70, lineY1: 88 },
+      ],
+    });
+    assert.equal(proseBoxes.length, 0, 'Ordinary stacked text must not become a fraction');
+
     const inline = injectInlineLatexIntoText(
       'Probability is 1/2; course CSC/101, session 2024/2025.'
     );
