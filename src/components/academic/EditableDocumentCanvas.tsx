@@ -75,9 +75,10 @@ const PageText: React.FC<{
   onTextChange: (value: string) => void;
   bold?: boolean;
   italic?: boolean;
-}> = ({ text, box, pageWidth, pageHeight, canvasScale, editing, uncertain, onTextChange, bold, italic }) => {
+  pointSize?: number;
+}> = ({ text, box, pageWidth, pageHeight, canvasScale, editing, uncertain, onTextChange, bold, italic, pointSize }) => {
   const safeBox = clampBox(box, pageWidth, pageHeight);
-  const fontSize = Math.max(5, safeBox.height * canvasScale * 0.78);
+  const fontSize = Math.max(5, (pointSize && pointSize > 0 ? pointSize : safeBox.height * 0.78) * canvasScale);
   if (uncertain) {
     return (
       <div
@@ -102,7 +103,9 @@ const PageText: React.FC<{
             }}
           />
         ) : (
-          <div className="absolute inset-x-0 top-1/2 border-b-2 border-red-600" />
+          <div className="absolute inset-0 bg-white">
+            <div className="absolute inset-x-0 top-1/2 border-b-2 border-red-600" />
+          </div>
         )}
       </div>
     );
@@ -399,6 +402,9 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
           text: editedWords['line-' + index] ?? line.text,
           box: line.bbox,
           confidence: line.confidence,
+          bold: undefined,
+          italic: undefined,
+          pointSize: undefined,
           uncertain: isTextUncertain(line.bbox, line.confidence, page.uncertainSpans),
         }));
 
@@ -503,6 +509,7 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
               uncertain={word.uncertain}
               bold={word.bold}
               italic={word.italic}
+              pointSize={word.pointSize}
               onTextChange={(value) => setEditedWords((current) => ({ ...current, [word.key]: value }))}
             />
           ))}
