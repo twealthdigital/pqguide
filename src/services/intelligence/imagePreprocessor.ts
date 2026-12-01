@@ -2756,16 +2756,20 @@ export async function preprocessImageForOcr(input: {
     }
   }
 
-  // Correct smooth vertical page curl from line-projection evidence; colour and OCR images share this frame.
-  const curveDewarp = dewarpCurvedTextRows(gray, width, height);
-  if (curveDewarp.corrected) {
-    gray = curveDewarp.gray;
-    if (orientedRgba) {
-      orientedRgba = dewarpRgbaRows(
-        orientedRgba, width, height, curveDewarp.offsetsByTile, curveDewarp.tileWidth
-      );
+  // Estimate global skew first. A rotated flat page can mimic curvature in row projections,
+  // so run non-linear dewarping only when the page is already close to level.
+  const preDewarpSkewDeg = estimateSkewAngle(gray, width, height);
+  if (Math.abs(preDewarpSkewDeg) < 0.8) {
+    const curveDewarp = dewarpCurvedTextRows(gray, width, height);
+    if (curveDewarp.corrected) {
+      gray = curveDewarp.gray;
+      if (orientedRgba) {
+        orientedRgba = dewarpRgbaRows(
+          orientedRgba, width, height, curveDewarp.offsetsByTile, curveDewarp.tileWidth
+        );
+      }
+      appliedSteps.push(`curved_text_row_dewarp_${curveDewarp.confidence.toFixed(2)}`);
     }
-    appliedSteps.push(`curved_text_row_dewarp_${curveDewarp.confidence.toFixed(2)}`);
   }
 
   const rectifiedWidth = width;
@@ -2784,7 +2788,7 @@ export async function preprocessImageForOcr(input: {
   }
 
   // 2. Estimate skew on rectified native grid BEFORE upscaling (supports up to ±22 degrees)
-  const skewDeg = estimateSkewAngle(gray, width, height);
+  const skewDeg = preDewarpSkewDeg;
   const deskewAppliedDeg = Math.abs(skewDeg) >= 0.5 ? -skewDeg : 0;
   const deskewFill = Math.min(250, Math.max(200, qualityMetrics.medianIntensity));
   qualityMetrics.skewAngleDeg = skewDeg;
