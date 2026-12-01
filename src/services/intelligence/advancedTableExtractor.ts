@@ -266,7 +266,7 @@ export function extractBorderedTablesFromGrayscale(input: {
     for (let x = Math.max(0, minX - 4); x <= Math.min(width - 1, maxX + 4); x += 1) {
       let dark = 0;
       for (let y = bandMinY; y <= bandMaxY; y += 1) {
-        if (gray[y * width + x] < threshold) dark += 1;
+        if (isInk(x, y)) dark += 1;
       }
       if (dark >= minVHits) {
         vXsRaw.push(x);
