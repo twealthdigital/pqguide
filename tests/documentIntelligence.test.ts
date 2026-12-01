@@ -1478,6 +1478,61 @@ describe('Document Intelligence, Security, Verification & Academic AI Suite', ()
       body: { base64Data: 'data:image/png;base64,AAAA' },
     });
     assert.equal(invalidImage.status, 413);
+
+    let detectUrl = '';
+    let detectAuthorization = '';
+    let detectFileName = '';
+    const detecting = createDocumentEngine({
+      env: {
+        PIX2TEXT_SERVICE_URL: 'https://formula-service.example',
+        PIX2TEXT_API_TOKEN: 'pqguide-test-secret',
+      },
+      fetchImpl: async (input, init) => {
+        detectUrl = String(input);
+        detectAuthorization = new Headers(init?.headers).get('Authorization') || '';
+        const form = init?.body as FormData;
+        detectFileName = (form.get('image') as File | null)?.name || '';
+        return new Response(JSON.stringify({
+          ok: true,
+          engine: 'pix2text',
+          formulas: [
+            {
+              type: 'isolated',
+              latex: '\\int_0^1 x^2 dx',
+              confidence: 0.91,
+              bbox: { x: 100, y: 80, width: 200, height: 60 },
+            },
+            {
+              type: 'embedding',
+              latex: '\\alpha + \\beta',
+              confidence: 0.87,
+              bbox: { x: 320, y: 80, width: 90, height: 45 },
+            },
+            {
+              type: 'isolated',
+              latex: 'invalid',
+              bbox: { x: 0, y: 0, width: -1, height: 10 },
+            },
+          ],
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    const detected = await detecting.performPix2TextDetect({
+      body: { base64Data: 'data:image/png;base64,' + validPng },
+    });
+    assert.equal(detected.status, 200);
+    assert.equal(detectUrl, 'https://formula-service.example/detect');
+    assert.equal(detectAuthorization, 'Bearer pqguide-test-secret');
+    assert.equal(detectFileName, 'page.png');
+    assert.equal(detected.body.formulas?.length, 2);
+    assert.equal(detected.body.formulas?.[0].type, 'isolated');
+    assert.equal(detected.body.formulas?.[1].type, 'embedding');
+    assert.deepEqual(detected.body.formulas?.[0].bbox, {
+      x: 100, y: 80, width: 200, height: 60,
+    });
   });
 
   test('21. OCR failures and timeouts record failed page status cleanly without corrupting repository state', async () => {
