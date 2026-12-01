@@ -391,28 +391,34 @@ describe('PQGuide OCR benchmark (generated pages with known text + optional real
     );
     assert.ok(p2Metrics.cer < 0.16);
   });
-  test('7. Real photographed/scanned fixtures (tests/fixtures/ocr): measured CER & WER, report only', async (t) => {
-    const dir = path.join(process.cwd(), 'tests', 'fixtures', 'ocr');
-    const images = fs.existsSync(dir)
-      ? fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp)$/i.test(f))
-      : [];
-    const pairs = images.filter((f) => fs.existsSync(path.join(dir, f.replace(/\.[^.]+$/, '.txt'))));
+  test('7. Real photographed/scanned fixtures (tests/fixtures/real and tests/fixtures/ocr): measured CER & WER, report only', async (t) => {
+    const dirs = [
+      path.join(process.cwd(), 'tests', 'fixtures', 'real'),
+      path.join(process.cwd(), 'tests', 'fixtures', 'ocr'),
+    ];
+    const pairs = dirs.flatMap((dir) => {
+      if (!fs.existsSync(dir)) return [];
+      return fs.readdirSync(dir)
+        .filter((file) => /\.(png|jpe?g|webp)$/i.test(file))
+        .filter((file) => fs.existsSync(path.join(dir, file.replace(/\.[^.]+$/, '.txt'))))
+        .map((file) => ({ dir, file }));
+    });
     if (pairs.length === 0) {
-      t.skip('No real fixtures yet. Add image + verified .txt pairs to tests/fixtures/ocr (see README).');
+      t.skip('No verified real fixtures yet. Add an image and a same-basename UTF-8 .txt ground-truth file under tests/fixtures/real.');
       return;
     }
-    for (const file of pairs) {
+    for (const { dir, file } of pairs) {
       const bytes = new Uint8Array(fs.readFileSync(path.join(dir, file)));
       const truth = fs.readFileSync(path.join(dir, file.replace(/\.[^.]+$/, '.txt')), 'utf8');
       const mime = /\.png$/i.test(file) ? 'image/png' : /\.webp$/i.test(file) ? 'image/webp' : 'image/jpeg';
       const out = await scanSingleAcademicInput(
         { name: file, type: mime, size: bytes.byteLength, bytes },
-        { bypassCache: true, visionFallback: 'off' }
+        { bypassCache: true, visionFallback: 'off', engineMode: 'tesseract' }
       );
       const m = computeCerAndWer(truth, out.extractedText);
       console.info(
-        `[OCR Benchmark] REAL ${file}: CER=${(m.cer * 100).toFixed(2)}% WER=${(m.wer * 100).toFixed(2)}% ` +
-          `(${m.refCharCount} reference chars, local OCR only)`
+        `[OCR Benchmark] REAL ${path.relative(process.cwd(), path.join(dir, file))}: CER=${(m.cer * 100).toFixed(2)}% WER=${(m.wer * 100).toFixed(2)}% ` +
+          `(${m.refCharCount} reference chars, local Tesseract only; geometry requires box ground truth)`
       );
       assert.ok(Number.isFinite(m.cer) && Number.isFinite(m.wer));
     }
