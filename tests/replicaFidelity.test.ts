@@ -336,6 +336,9 @@ describe('replica fidelity Batch 2 (page space + perspective title page + tiny-c
       }
       assert.ok(r.within >= 0.98, `${r.page}/${r.variant}: within 1.5% is ${(r.within * 100).toFixed(1)}% (< 98%)`);
       assert.ok(r.order >= 0.98, `${r.page}/${r.variant}: order is ${r.order.toFixed(2)} (< 0.98)`);
+      assert.ok(r.figR >= 0.99, `${r.page}/${r.variant}: figure recall ${r.figR.toFixed(2)} (< 0.99)`);
+      assert.ok(r.figP >= 0.99, `${r.page}/${r.variant}: figure precision ${r.figP.toFixed(2)} (< 0.99; spurious figure)`);
+      if (r.figIoU > 0 || r.figR > 0) assert.ok(r.figIoU >= 0.8, `${r.page}/${r.variant}: figure IoU ${r.figIoU.toFixed(2)} (< 0.8)`);
       if (r.page === 'title_centered' && r.variant === 'perspective') {
         assert.ok(r.matched >= 5, `title_centered/perspective matched ${r.matched}/${r.expected} (< 5/5)`);
         assert.ok(r.order >= 0.98, `title_centered/perspective order ${r.order.toFixed(2)} (< 0.98)`);

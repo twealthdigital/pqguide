@@ -1272,13 +1272,26 @@ export async function extractRasterDiagramsFromGrayscale(params: {
       aspect >= 0.45 &&
       aspect <= 2.4 &&
       fillRatio >= 0.08 &&
-      fillRatio <= 0.88 &&
+      // Solid crests/seals are legitimately 0.85-0.95 filled; a 0.88 cap flipped detection on 1% resampling
+      // differences (perspective-rectified pages measured 0.888 vs 0.878 flat). Text lines are excluded by aspect.
+      fillRatio <= 0.96 &&
       !(labelTokens ?? []).some((t) => {
         const tx0 = t.x0 * scale;
         const tx1 = t.x1 * scale;
         const ty0 = t.y0 * scale;
         const ty1 = t.y1 * scale;
-        return tx1 >= c.minX && tx0 <= c.maxX && ty1 >= c.minY && ty0 <= c.maxY && t.text.trim().length > 2;
+        if (!(tx1 >= c.minX && tx0 <= c.maxX && ty1 >= c.minY && ty0 <= c.maxY)) return false;
+        const alnumLen = t.text.replace(/[^\p{L}\p{N}]/gu, '').length;
+        if (t.text.trim().length > 2 && alnumLen >= 3) return true;
+        // Short real words ("OF", "IN", "TO", "No.") in a heading must never become a logo: a 2-char
+        // token that covers most of the candidate component IS that component, i.e. text, not an emblem.
+        if (alnumLen >= 2) {
+          const ix = Math.min(tx1, c.maxX + 1) - Math.max(tx0, c.minX);
+          const iy = Math.min(ty1, c.maxY + 1) - Math.max(ty0, c.minY);
+          const compArea = Math.max(1, (c.maxX - c.minX + 1) * (c.maxY - c.minY + 1));
+          if (ix > 0 && iy > 0 && (ix * iy) / compArea >= 0.5) return true;
+        }
+        return t.text.trim().length > 2;
       });
 
     const isDiagramComp =
