@@ -237,9 +237,11 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     publishOptionsRef.current = publishOptions;
   }, [publishOptions]);
 
-  const [ocrEngineMode, setOcrEngineMode] = useState<OcrEngineMode>('auto');
+  const [ocrEngineMode, setOcrEngineMode] = useState<OcrEngineMode>('tesseract');
+  const [localOnlyOcr, setLocalOnlyOcr] = useState(true);
   const [ocrCaps, setOcrCaps] = useState<ClientOcrCapabilities | null>(null);
-  const ocrEngineModeRef = useRef<OcrEngineMode>('auto');
+  const ocrEngineModeRef = useRef<OcrEngineMode>('tesseract');
+  const localOnlyOcrRef = useRef(true);
   const ocrCapsRef = useRef<ClientOcrCapabilities | null>(null);
   const pendingJobsRef = useRef<Array<{ id: string; input: ScanInputFile; replaceDocId?: string }>>([]);
   const queueRunningRef = useRef(false);
@@ -247,6 +249,9 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
   useEffect(() => {
     ocrEngineModeRef.current = ocrEngineMode;
   }, [ocrEngineMode]);
+  useEffect(() => {
+    localOnlyOcrRef.current = localOnlyOcr;
+  }, [localOnlyOcr]);
   useEffect(() => {
     let active = true;
     void queryServerOcrCapabilities().then((caps) => {
@@ -338,7 +343,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         docId: id,
         signal: controller.signal,
         engineMode: ocrEngineModeRef.current,
-        visionFallback: resolvedCaps?.vision?.available ? 'auto' : 'off',
+        visionFallback: localOnlyOcrRef.current ? 'off' : resolvedCaps?.vision?.available ? 'auto' : 'off',
         onProgress,
       });
 
@@ -890,6 +895,109 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         </div>
       )}
 
+      <SurfaceCard tone="white" className="p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="h-10 w-10 rounded-xl bg-[#1D1E23] text-white flex items-center justify-center shrink-0">
+              <ScanLine className="w-5 h-5" />
+            </span>
+            <div>
+              <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1B20]">Scanner Workbench</h3>
+              <p className="mt-1 text-xs text-[#505460] max-w-2xl">
+                Run the updated local OCR pipeline directly from this dashboard. Local Tesseract is selected by default so you can test the code upgrades without a remote Vision service.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1 text-[10px] font-bold text-[#15803D]">
+            Local OCR enabled
+          </span>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#686C78]">Recognition engine</p>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { value: 'tesseract', label: 'Local Tesseract · Updated' },
+                { value: 'auto', label: ocrCaps?.surya?.available ? 'Auto · Surya + Local' : 'Auto · Smart' },
+                { value: 'surya', label: 'Surya OCR' },
+                { value: 'hybrid', label: 'Hybrid Verify' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={ocrEngineMode === opt.value}
+                onClick={() => setOcrEngineMode(opt.value)}
+                className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
+                  ocrEngineMode === opt.value
+                    ? 'bg-[#1D1E23] text-white border-[#1D1E23]'
+                    : 'bg-white text-[#505460] border-[#1A1B20]/10 hover:bg-[#F6F7F9]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] border border-[#1A1B20]/[0.08] px-3.5 py-3">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#1A1B20]">Local-only test mode</p>
+            <p className="text-[11px] text-[#686C78]">
+              {localOnlyOcr
+                ? 'Remote Vision fallback is OFF. Results come from the local scanner pipeline.'
+                : 'Vision fallback may be used when the server reports it is available.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={localOnlyOcr}
+            onClick={() => setLocalOnlyOcr((value) => !value)}
+            className={`relative h-7 w-12 rounded-full transition-colors ${localOnlyOcr ? 'bg-[#15803D]' : 'bg-[#A5AAB8]'}`}
+            aria-label="Toggle local-only OCR test mode"
+          >
+            <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${localOnlyOcr ? 'translate-x-6' : 'translate-x-1'}`} />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+          <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
+            <p className="font-semibold text-[#686C78]">Local Tesseract</p>
+            <p className="mt-1 font-bold text-[#15803D]">Ready · WASM OCR</p>
+          </div>
+          <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
+            <p className="font-semibold text-[#686C78]">Surya backend</p>
+            <p className={`mt-1 font-bold ${ocrCaps?.surya?.available ? 'text-[#15803D]' : ocrCaps ? 'text-[#92400E]' : 'text-[#686C78]'}`}>
+              {ocrCaps ? (ocrCaps.surya?.available ? 'Connected' : 'Not connected') : 'Checking capability…'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
+            <p className="font-semibold text-[#686C78]">Vision fallback</p>
+            <p className={`mt-1 font-bold ${localOnlyOcr ? 'text-[#15803D]' : ocrCaps?.vision?.available ? 'text-[#15803D]' : 'text-[#92400E]'}`}>
+              {localOnlyOcr ? 'Disabled for this test' : ocrCaps?.vision?.available ? 'Connected' : 'Not connected'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {[
+            'Deskew + perspective',
+            'Shadow / fold correction',
+            'Otsu + Wolf thresholding',
+            'Curved-page dewarp',
+            'Weak-line re-reading',
+            'Word confidence voting',
+            'Math, fraction + table extraction',
+          ].map((feature) => (
+            <span key={feature} className="rounded-lg bg-[#F6F7F9] border border-[#1A1B20]/[0.07] px-2.5 py-1.5 text-[10px] font-semibold text-[#505460]">
+              {feature}
+            </span>
+          ))}
+        </div>
+      </SurfaceCard>
+
       {isSuperAdmin && (
         <SurfaceCard tone="white" className="p-5 space-y-4">
           <div>
@@ -934,33 +1042,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                   onClick={() => setPublishOptions((prev) => ({ ...prev, notify: opt.value }))}
                   className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
                     publishOptions.notify === opt.value
-                      ? 'bg-[#1D1E23] text-white border-[#1D1E23]'
-                      : 'bg-white text-[#505460] border-[#1A1B20]/10'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#686C78]">OCR engine preference</p>
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  { value: 'auto', label: ocrCaps?.surya?.available ? 'Auto (Surya + Local)' : 'Auto (Smart)' },
-                  { value: 'surya', label: 'Surya OCR' },
-                  { value: 'hybrid', label: 'Hybrid Verify' },
-                  { value: 'tesseract', label: 'Local Tesseract' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={ocrEngineMode === opt.value}
-                  onClick={() => setOcrEngineMode(opt.value)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
-                    ocrEngineMode === opt.value
                       ? 'bg-[#1D1E23] text-white border-[#1D1E23]'
                       : 'bg-white text-[#505460] border-[#1A1B20]/10'
                   }`}
@@ -1455,7 +1536,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                         key={pg.pageNumber}
                         page={pg}
                         fallbackImageUrl={previewRecord.optimizedPreviewUrl}
-                        showTechnical={isSuperAdmin}
+                        showTechnical
                         totalPages={previewRecord.pages.length}
                         onOpenOriginalFile={() =>
                           void downloadOriginalDocumentFile({

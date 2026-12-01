@@ -38,6 +38,7 @@ import {
 
 import { DocumentUploadScreen } from './DocumentUploadScreen';
 import { DocumentLibraryScreen } from './DocumentLibraryScreen';
+import { ScannerOperationsPanel } from '../features/admin/shared/ScannerOperationsPanel';
 
 interface SchoolAdminScreenProps {
   currentUser: AuthenticatedUser;
@@ -119,6 +120,13 @@ export const SchoolAdminScreen: React.FC<SchoolAdminScreenProps> = ({
     if (!assignedSchool) return [];
     return store.documents.filter((doc) => doc.schoolId === assignedSchool.id);
   }, [store.documents, assignedSchool]);
+
+  const schoolScannedDocuments = useMemo(
+    () => assignedSchool
+      ? store.academicDocuments.filter((doc) => doc.schoolId === assignedSchool.id)
+      : [],
+    [store.academicDocuments, assignedSchool]
+  );
 
   const publishedDocsCount = useMemo(
     () => allSchoolDocs.filter((doc) => doc.status === 'published').length,
@@ -627,6 +635,12 @@ export const SchoolAdminScreen: React.FC<SchoolAdminScreenProps> = ({
                 </TactileButton>
               </SurfaceCard>
             </div>
+
+            <ScannerOperationsPanel
+              documents={schoolScannedDocuments}
+              scopeLabel={assignedSchool.code}
+              onOpenScanner={() => onSelectSection?.('upload')}
+            />
           </div>
         )}
 

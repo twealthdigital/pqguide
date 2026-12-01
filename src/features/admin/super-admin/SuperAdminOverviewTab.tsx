@@ -24,6 +24,7 @@ import {
   type CalendarDayStat,
 } from '../../../components/ui';
 import { OverviewPerformanceChart } from './OverviewPerformanceChart';
+import { ScannerOperationsPanel } from '../shared/ScannerOperationsPanel';
 
 interface SuperAdminOverviewTabProps {
   store: AppStoreState;
@@ -312,6 +313,13 @@ export const SuperAdminOverviewTab: React.FC<SuperAdminOverviewTabProps> = ({
           </div>
         </div>
       </section>
+
+      <ScannerOperationsPanel
+        documents={store.academicDocuments}
+        scopeLabel="All universities"
+        onOpenScanner={() => onNavigateSection?.('document_scanner')}
+        onOpenReview={() => onNavigateSection?.('document_review')}
+      />
 
       {/* 2. Rolling Live Payment Windows — Normal white container, dark card accent */}
       <SurfaceCard tone="white" className="p-5 sm:p-6 space-y-5">
