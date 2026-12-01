@@ -1304,7 +1304,7 @@ export async function extractRasterDiagramsFromGrayscale(params: {
         cy >= c.minY / scale && cy <= (c.maxY + 1) / scale;
     });
     const recognizedWordCount = wordsInside.reduce(
-      (sum, token) => sum + (token.text.match(/[\\p{L}\\p{N}]+/gu)?.length ?? 0), 0
+      (sum, token) => sum + (token.text.match(/[\p{L}\p{N}]+/gu)?.length ?? 0), 0
     );
     const isTextDenseRegion = recognizedWordCount >= 8 || linesInside.length >= 3;
 
