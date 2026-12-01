@@ -18,11 +18,8 @@ import type {
 } from '../../../core/types';
 import { mapDetailedToLegacyCategory } from '../../../services/intelligence/documentClassifier';
 import { archiveRepository, type AppStoreState } from '../../../services/archiveRepository';
-import {
-  ReconstructedDocumentRenderer,
-  ScannedPageSideBySide,
-  SuperAdminIntelligenceSuite,
-} from '../../../components/academic/AcademicContentRenderer';
+import { SuperAdminIntelligenceSuite } from '../../../components/academic/AcademicContentRenderer';
+import { EditableDocumentCanvas } from '../../../components/academic/EditableDocumentCanvas';
 import {
   DetailDialog,
   SearchField,
