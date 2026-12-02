@@ -247,6 +247,26 @@ export const AUDIT_ACTION_META: Record<AuditActionType, AuditActionMeta> = {
     whatItDoes: 'Permanently removed an uploaded document, including any typed copy published to the past questions catalog.',
     verb: 'deleted an uploaded document',
   },
+  ai_action_proposed: {
+    label: 'AI Action Proposed',
+    whatItDoes: 'The platform AI proposed a change and asked the Super Admin to confirm it. Nothing changed yet.',
+    verb: 'received an AI-proposed action',
+  },
+  ai_action_confirmed: {
+    label: 'AI Action Confirmed',
+    whatItDoes: 'The Super Admin confirmed an AI-proposed change and it was carried out.',
+    verb: 'confirmed an AI-proposed action',
+  },
+  ai_action_cancelled: {
+    label: 'AI Action Cancelled',
+    whatItDoes: 'The Super Admin declined an AI-proposed change. Nothing was changed.',
+    verb: 'cancelled an AI-proposed action',
+  },
+  ai_action_failed: {
+    label: 'AI Action Failed',
+    whatItDoes: 'A confirmed AI-proposed change could not be carried out. Nothing was changed.',
+    verb: 'attempted an AI-proposed action that failed',
+  },
   dev_data_reset: {
     label: 'Dev Data Reset',
     whatItDoes: 'Reset local catalog or development storage.',

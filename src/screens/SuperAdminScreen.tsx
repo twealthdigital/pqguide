@@ -276,7 +276,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({
 
       {activeSection === 'payments' && <PaymentsTab store={store} />}
 
-      {activeSection === 'platform_ai' && <SuperAdminAiTab store={store} />}
+      {activeSection === 'platform_ai' && <SuperAdminAiTab store={store} currentUser={currentUser} />}
 
       {activeSection === 'settings' && (
         <AdminSettingsTab

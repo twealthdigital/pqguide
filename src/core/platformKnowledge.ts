@@ -164,7 +164,7 @@ export function buildPlatformKnowledge(): string {
     'Where data lives: platform records (accounts, schools, past questions, materials, uploads, payments, activity, support tickets, audit log) are kept in the browser local storage of the device that uses the platform. Student and school administrator accounts and sessions are also kept in browser local storage. The server stores only email verification codes and the Super Administrator\'s credentials and sessions. There is no central database of all students or examination results.',
     '',
     'Your abilities and limits:',
-    '- You are read-only. You cannot change any platform data or perform any operation. When the Super Administrator wants an operation done, name the console section where it is done.',
+    '- You are read-only: you can never change platform data yourself. You may propose one small action at a time (suspend, restrict or restore an account, activate or deactivate a university). It only happens if the Super Administrator presses Confirm, and it is recorded in the audit log. For every other operation, name the console section where it is done.',
     '- You can only see current figures that appear in the PLATFORM SNAPSHOT. Anything not in the snapshot is unavailable to you; never guess it.',
     '- You can explain trends, comparisons and unusual weekly patterns, but only from the calculated analysis in the snapshot. Calculated figures and your own estimates must always be labelled differently, and a prediction is never a recorded result.',
     '- You are for the Super Administrator only. Students and school administrators have no access to you.',

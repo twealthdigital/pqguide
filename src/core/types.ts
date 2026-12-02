@@ -503,6 +503,10 @@ export type AuditActionType =
   | 'doc_deleted'
   | 'doc_edited'
   | 'doc_upload_failed'
+  | 'ai_action_proposed'
+  | 'ai_action_confirmed'
+  | 'ai_action_cancelled'
+  | 'ai_action_failed'
   | 'dev_data_reset';
 
 export type AcademicDocFormat = 'pdf' | 'image' | 'docx' | 'text' | 'zip';
