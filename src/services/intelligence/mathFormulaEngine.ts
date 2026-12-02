@@ -803,7 +803,7 @@ export async function extractMathFormulasAdvanced(
           pageNumber,
           rawText: inner,
           latex,
-          displayMode: m.startsWith('$'),
+          displayMode: m.startsWith('$$'),
           kind: classifyMathKind(inner, latex),
           uncertain,
           uncertaintyReason: hasUnreadableSymbol && !adapted?.latex

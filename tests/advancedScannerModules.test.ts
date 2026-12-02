@@ -378,10 +378,10 @@ describe('Advanced Academic Document Scanning Modules', () => {
       lineBoxes: [{
         text: 'E = mc^2',
         confidence: 94,
-        x0: 40,
-        y0: 20,
-        x1: 100,
-        y1: 40,
+        x0: 20,
+        y0: 10,
+        x1: 50,
+        y1: 20,
       }],
       pageImage: {
         gray: new Uint8Array(200 * 100).fill(255),
@@ -404,7 +404,7 @@ describe('Advanced Academic Document Scanning Modules', () => {
 
   test('3a0. Inline and display LaTeX retain their original math layout mode', async () => {
     const formulas = await extractMathFormulasAdvanced({
-      text: 'Inline: $x^2$\nDisplay: $x^2 + y^2$',
+      text: 'Inline: $x^2$\nDisplay: $$x^2 + y^2$$',
       pageNumber: 8,
     });
     const inline = formulas.find((formula) => formula.rawText === 'x^2');

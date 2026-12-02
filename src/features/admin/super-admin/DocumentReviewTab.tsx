@@ -16,6 +16,7 @@ import type {
   AuthenticatedUser,
   DetailedAcademicCategory,
 } from '../../../core/types';
+import { sanitizeSafeUrl } from '../../../core/security';
 import { mapDetailedToLegacyCategory } from '../../../services/intelligence/documentClassifier';
 import { archiveRepository, type AppStoreState } from '../../../services/archiveRepository';
 import { SuperAdminIntelligenceSuite } from '../../../components/academic/AcademicContentRenderer';

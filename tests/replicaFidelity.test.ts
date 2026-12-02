@@ -349,6 +349,7 @@ describe('replica fidelity Batch 2 (page space + perspective title page + tiny-c
     const meanDy = rows.reduce((s, r) => s + r.dy, 0) / rows.length;
     assert.ok(meanDx <= 0.2, `MEAN dx% = ${meanDx.toFixed(2)}% (> 0.2%)`);
     assert.ok(meanDy <= 0.3, `MEAN dy% = ${meanDy.toFixed(2)}% (> 0.3%)`);
+  });
 
   test('scans realistic phone-photo degradations across every page type and reports per-variant metrics', { timeout: 1_800_000 }, async () => {
     const pages=await buildRealisticTestPages();
@@ -389,6 +390,5 @@ describe('replica fidelity Batch 2 (page space + perspective title page + tiny-c
     const worst=[...rows].sort((a,b)=>b.badness-a.badness).slice(0,3);
     console.info('\n[Realistic OCR benchmark] 3 worst cases\n'+worst.map((r,i)=>`${i+1}. ${r.page}/${r.variant}: CER ${pct(r.cer)}% WER ${pct(r.wer)}%, blocks ${r.matched}/${r.expected}, within ${pct(r.within,0)}%, order ${r.order.toFixed(2)}, figures ${r.figP.toFixed(2)}/${r.figR.toFixed(2)}/${r.figIoU.toFixed(2)}`).join('\n'));
     for(const r of rows) for(const [k,v] of Object.entries(r)) if(typeof v==='number') assert.ok(Number.isFinite(v),`${r.page}/${r.variant}: ${k} is not finite`);
-  });
   });
 });
