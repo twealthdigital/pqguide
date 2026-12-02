@@ -24,11 +24,25 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
   const padTop = Math.min(8, Math.max(3, ((plan.bands[0]?.y0 ?? 0) / pageHeight) * 100));
 
   const fontFor = (block: ReconstructedBlock, heightPx?: number): number => {
-    const estimate = block.fontSizeEstimate ? block.fontSizeEstimate * scale : 12.5;
-    const max = block.kind === 'heading' ? 24 : 18;
+    const fallbackByHierarchy =
+      block.kind === 'heading'
+        ? block.headingLevel === 1
+          ? 20
+          : block.headingLevel === 3
+            ? 14.5
+            : 16.5
+        : block.kind === 'subheading'
+          ? block.headingLevel === 2
+            ? 15
+            : 13.5
+          : block.kind === 'header' || block.kind === 'footer' || block.kind === 'page_number'
+            ? 10.5
+            : 12.5;
+    const estimate = block.fontSizeEstimate ? block.fontSizeEstimate * scale : fallbackByHierarchy;
+    const max = block.kind === 'heading' ? 28 : block.kind === 'subheading' ? 22 : 18;
     let size = Math.max(10, Math.min(max, estimate));
     // A single line can never be taller than its own box.
-    if (heightPx && block.kind !== 'heading' && (block.text || '').length < 60 && size > heightPx * 0.9) {
+    if (heightPx && block.kind !== 'heading' && block.kind !== 'subheading' && (block.text || '').length < 60 && size > heightPx * 0.9) {
       size = Math.max(10, heightPx * 0.9);
     }
     return size;
@@ -43,15 +57,21 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
 
   const renderContent = (block: ReconstructedBlock, item: FlowItem, align: 'left' | 'center' | 'right') => {
     const heightPx = item.height * scale;
+    const computedFont = fontFor(block, heightPx);
+    const computedLineHeight =
+      block.lineSpacingPx && block.lineSpacingPx > 0 && computedFont > 0
+        ? Math.max(1.15, Math.min(1.85, (block.lineSpacingPx * scale) / computedFont))
+        : 1.4;
     const textStyle: React.CSSProperties = {
       margin: 0,
       padding: '1px 0',
       textAlign: align,
-      fontSize: fontFor(block, heightPx),
-      lineHeight: 1.4,
-      fontWeight: block.bold || block.kind === 'heading' ? 700 : 400,
+      fontSize: computedFont,
+      lineHeight: computedLineHeight,
+      fontWeight: block.bold || block.kind === 'heading' || block.kind === 'subheading' ? 700 : 400,
       fontStyle: block.italic ? 'italic' : 'normal',
       textDecoration: block.underline ? 'underline' : 'none',
+      textTransform: 'none',
       color: block.textColor || '#171717',
       whiteSpace: 'pre-wrap',
       overflowWrap: 'break-word',
@@ -348,6 +368,43 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
 
   const renderBand = (band: FlowBand, index: number) => {
     const marginTop = index === 0 ? 0 : Math.max(6, Math.min(40, band.gapBefore * scale));
+    if (band.kind === 'letterhead' && band.letterheadLogo) {
+      const logo = band.letterheadLogo;
+      const totalW = Math.max(1, band.contentX1 - band.contentX0);
+      const logoPct = Math.max(10, Math.min(32, (logo.width / totalW) * 100));
+      const side = band.letterheadSide === 'right' ? 'right' : 'left';
+      const headingSpan =
+        side === 'left'
+          ? { x0: Math.min(band.contentX1 - 1, logo.x + logo.width), x1: band.contentX1 }
+          : { x0: band.contentX0, x1: Math.max(band.contentX0 + 1, logo.x) };
+      const rows = band.letterheadRows ?? band.rows;
+      const logoNode = (
+        <div key={logo.block.id} className="min-w-0 flex items-center justify-center">
+          {renderContent(logo.block, logo, side)}
+        </div>
+      );
+      const headingNode = (
+        <div key="lh-headings" className="min-w-0">
+          {rows.map((row, ri) => renderRow(row, headingSpan, ri))}
+        </div>
+      );
+      return (
+        <div
+          key={`band-${index}`}
+          className="grid items-center"
+          style={{
+            marginTop,
+            gridTemplateColumns:
+              side === 'right'
+                ? `minmax(0, 1fr) ${logoPct.toFixed(1)}%`
+                : `${logoPct.toFixed(1)}% minmax(0, 1fr)`,
+            columnGap: '2.5%',
+          }}
+        >
+          {side === 'right' ? [headingNode, logoNode] : [logoNode, headingNode]}
+        </div>
+      );
+    }
     if (band.kind === 'full') {
       const span = { x0: band.contentX0, x1: band.contentX1 };
       return <div key={`band-${index}`} style={{ marginTop }}>

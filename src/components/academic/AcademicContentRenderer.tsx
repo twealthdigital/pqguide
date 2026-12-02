@@ -1300,7 +1300,17 @@ export const ReconstructedPageFlow: React.FC<{
         }
 
         if (block.kind === 'rule') {
-          return <hr key={block.id || idx} className="my-2 border-[#1A1B20]/15" />;
+          return (
+            <hr
+              key={block.id || idx}
+              className="my-2 w-full border-0"
+              style={{
+                borderTop: block.underline
+                  ? '3px double rgba(26, 27, 32, 0.45)'
+                  : '1px solid rgba(26, 27, 32, 0.18)',
+              }}
+            />
+          );
         }
 
         if (block.kind === 'logo') {
@@ -1413,8 +1423,12 @@ export const ReconstructedPageFlow: React.FC<{
           );
         }
 
-        if (block.kind === 'question' && block.text) {
-          const actionNode = renderQuestionAction?.(block.text, block.label, idx);
+        if (block.kind === 'question' && (block.text || block.label)) {
+          const actionNode = block.text ? renderQuestionAction?.(block.text, block.label, idx) : null;
+          const rawLbl = block.label?.trim();
+          const fmtLbl = rawLbl && /^\d+$/.test(rawLbl) ? `${rawLbl}.` : rawLbl;
+          const trimmedText = (block.text || '').trimStart();
+          const hasLabelAlready = Boolean(fmtLbl && (trimmedText.startsWith(fmtLbl) || (rawLbl && trimmedText.startsWith(rawLbl))));
           return (
             <div
               key={block.id || idx}
@@ -1422,25 +1436,27 @@ export const ReconstructedPageFlow: React.FC<{
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex items-start gap-2.5 flex-1 min-w-0">
-                  {block.label && (
+                  {fmtLbl && (!hasLabelAlready || !block.text) && (
                     <span className="font-mono-tabular font-bold text-[#1A1B20] shrink-0 text-sm leading-relaxed">
-                      {block.label}
+                      {fmtLbl}
                     </span>
                   )}
-                  <div className="flex-1 min-w-0">
-                    <RichSpanText
-                      text={block.text}
-                      spans={block.spans}
-                      bold={block.bold}
-                      italic={block.italic}
-                      underline={block.underline}
-                      textColor={block.textColor}
-                      className="text-sm font-medium text-[#1A1B20] leading-relaxed"
-                    />
-                    {variant === 'admin' && block.uncertain && block.uncertainReason && (
-                      <p className="mt-0.5 text-[10px] text-[#92400E]">{block.uncertainReason}</p>
-                    )}
-                  </div>
+                  {block.text && (
+                    <div className="flex-1 min-w-0">
+                      <RichSpanText
+                        text={block.text}
+                        spans={block.spans}
+                        bold={block.bold}
+                        italic={block.italic}
+                        underline={block.underline}
+                        textColor={block.textColor}
+                        className="text-sm font-medium text-[#1A1B20] leading-relaxed"
+                      />
+                      {variant === 'admin' && block.uncertain && block.uncertainReason && (
+                        <p className="mt-0.5 text-[10px] text-[#92400E]">{block.uncertainReason}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {actionNode && <div className="shrink-0">{actionNode}</div>}
               </div>
@@ -1448,7 +1464,10 @@ export const ReconstructedPageFlow: React.FC<{
           );
         }
 
-        if (block.kind === 'subquestion' && block.text) {
+        if (block.kind === 'subquestion' && (block.text || block.label)) {
+          const rawLbl = block.label?.trim();
+          const trimmedText = (block.text || '').trimStart();
+          const hasLabelAlready = Boolean(rawLbl && trimmedText.startsWith(rawLbl));
           return (
             <div
               key={block.id || idx}
@@ -1456,22 +1475,24 @@ export const ReconstructedPageFlow: React.FC<{
                 block.indentLevel ?? 1
               )} text-[#3A3D47] ${searchRingCls}`}
             >
-              {block.label && (
+              {rawLbl && (!hasLabelAlready || !block.text) && (
                 <span className="font-mono-tabular font-semibold text-[#505460] shrink-0 text-xs sm:text-sm leading-relaxed">
-                  {block.label}
+                  {rawLbl}
                 </span>
               )}
-              <div className="flex-1 min-w-0">
-                <RichSpanText
-                  text={block.text}
-                  spans={block.spans}
-                  bold={block.bold}
-                  italic={block.italic}
-                  underline={block.underline}
-                  textColor={block.textColor}
-                  className="text-xs sm:text-sm text-[#3A3D47] leading-relaxed"
-                />
-              </div>
+              {block.text && (
+                <div className="flex-1 min-w-0">
+                  <RichSpanText
+                    text={block.text}
+                    spans={block.spans}
+                    bold={block.bold}
+                    italic={block.italic}
+                    underline={block.underline}
+                    textColor={block.textColor}
+                    className="text-xs sm:text-sm text-[#3A3D47] leading-relaxed"
+                  />
+                </div>
+              )}
             </div>
           );
         }
@@ -1756,22 +1777,62 @@ export const FaithfulPageCanvas: React.FC<{
             );
           const hitCls = isSearchHit ? 'ring-2 ring-[#F59E0B] bg-[#FEF3C7]/35 rounded-sm' : '';
 
+          const baseEstPt = Math.max(9, Math.min(26, (pageWidth / 612) * 11));
+          const hierarchyPt =
+            block.kind === 'heading'
+              ? block.headingLevel === 1
+                ? baseEstPt * 1.45
+                : block.headingLevel === 3
+                  ? baseEstPt * 1.12
+                  : baseEstPt * 1.25
+              : block.kind === 'subheading'
+                ? block.headingLevel === 2
+                  ? baseEstPt * 1.22
+                  : baseEstPt * 1.1
+                : block.kind === 'header' || block.kind === 'footer' || block.kind === 'page_number'
+                  ? Math.max(8.5, baseEstPt * 0.88)
+                  : baseEstPt;
           const estPt =
             block.fontSizeEstimate && block.fontSizeEstimate > 0
               ? block.fontSizeEstimate
-              : Math.max(9, Math.min(26, (pageWidth / 612) * 11));
+              : hierarchyPt;
           const cqwSize = Math.max(1.05, Math.min(3.8, (estPt / pageWidth) * 100));
+          const computedLineHeight =
+            block.lineSpacingPx && block.lineSpacingPx > 0 && estPt > 0
+              ? Math.max(1.12, Math.min(1.65, block.lineSpacingPx / estPt))
+              : 1.25;
           const geomStyle: React.CSSProperties = {
             left: `${leftPct.toFixed(2)}%`,
             top: `${topPct.toFixed(2)}%`,
             width: `${widthPct.toFixed(2)}%`,
             minHeight: `${heightPct.toFixed(2)}%`,
             fontSize: `clamp(9px, ${cqwSize.toFixed(2)}cqw, 26px)`,
-            lineHeight: 1.25,
+            lineHeight: computedLineHeight,
+            textTransform: 'none',
           };
 
           if (block.kind === 'rule') {
-            return null;
+            const overlapsShapeRule = (page.shapes ?? []).some(
+              (sh) =>
+                (sh.kind === 'hline' || sh.kind === 'double_rule') &&
+                Math.abs(sh.bbox.y - block.bbox!.y) <= 12 &&
+                Math.min(sh.bbox.x + sh.bbox.width, block.bbox!.x + block.bbox!.width) >
+                  Math.max(sh.bbox.x, block.bbox!.x)
+            );
+            if (overlapsShapeRule) return null;
+            return (
+              <div
+                key={block.id || index}
+                aria-hidden="true"
+                className="pointer-events-none absolute"
+                style={{
+                  left: `${leftPct.toFixed(2)}%`,
+                  top: `${topPct.toFixed(2)}%`,
+                  width: `${widthPct.toFixed(2)}%`,
+                  borderTop: block.underline ? '3px double #262626' : '1px solid #262626',
+                }}
+              />
+            );
           }
 
           if (block.kind === 'logo') {
@@ -1803,10 +1864,12 @@ export const FaithfulPageCanvas: React.FC<{
           if (block.kind === 'diagram' && block.diagram) {
             const cropUrl = sanitizeSafeUrl(block.diagram.originalCropDataUrl || block.diagram.dataUrl);
             const hasVec = Boolean(block.diagram.vectorScene && block.diagram.vectorScene.polylines.length > 0);
+            const cap = block.diagram.caption?.trim();
+            const showCap = Boolean(cap && cap !== 'Diagram' && cap !== 'Logo');
             return (
-              <div
+              <figure
                 key={block.id || index}
-                className={`absolute overflow-hidden rounded border border-[#1A1B20]/10 bg-white/95 ${hitCls}`}
+                className={`m-0 absolute flex flex-col overflow-hidden rounded border border-[#1A1B20]/10 bg-white/95 ${hitCls}`}
                 style={{
                   left: `${leftPct.toFixed(2)}%`,
                   top: `${topPct.toFixed(2)}%`,
@@ -1814,17 +1877,24 @@ export const FaithfulPageCanvas: React.FC<{
                   height: `${heightPct.toFixed(2)}%`,
                 }}
               >
-                {hasVec && block.diagram.vectorScene ? (
-                  <VectorSceneSvg scene={block.diagram.vectorScene} caption={block.diagram.caption} />
-                ) : cropUrl ? (
-                  <img
-                    src={cropUrl}
-                    alt={block.diagram.caption || 'Exam diagram'}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-contain"
-                  />
-                ) : null}
-              </div>
+                <div className="min-h-0 flex-1 w-full">
+                  {hasVec && block.diagram.vectorScene ? (
+                    <VectorSceneSvg scene={block.diagram.vectorScene} caption={block.diagram.caption} />
+                  ) : cropUrl ? (
+                    <img
+                      src={cropUrl}
+                      alt={cap || 'Exam diagram'}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-contain"
+                    />
+                  ) : null}
+                </div>
+                {showCap && (
+                  <figcaption className="shrink-0 truncate bg-white/90 px-1 py-0.5 text-center text-[9px] leading-tight text-[#505460]">
+                    {cap}
+                  </figcaption>
+                )}
+              </figure>
             );
           }
 
@@ -1883,11 +1953,23 @@ export const FaithfulPageCanvas: React.FC<{
             );
           }
 
-          if (!block.text) return null;
+          const rawLbl = block.label?.trim();
+          const fmtLbl =
+            rawLbl && block.kind === 'question' && /^\d+$/.test(rawLbl) ? `${rawLbl}.` : rawLbl;
+          if (!block.text && !fmtLbl) return null;
+          const trimmedText = (block.text || '').trimStart();
+          const alreadyPrefixed = Boolean(
+            fmtLbl &&
+              block.text &&
+              (trimmedText.startsWith(fmtLbl) || (rawLbl && trimmedText.startsWith(rawLbl)))
+          );
+          const showLabelBadge = Boolean(
+            fmtLbl && (block.kind === 'question' || block.kind === 'subquestion') && (!alreadyPrefixed || !block.text)
+          );
 
           const alignCls = blockAlignClass(block.alignment);
           const actionNode =
-            block.kind === 'question'
+            block.kind === 'question' && block.text
               ? renderQuestionAction?.(block.text, block.label, index)
               : null;
 
@@ -1902,20 +1984,22 @@ export const FaithfulPageCanvas: React.FC<{
               style={geomStyle}
             >
               <div className="flex items-start gap-1">
-                {block.label && (block.kind === 'question' || block.kind === 'subquestion') && (
-                  <span className="font-mono-tabular font-bold shrink-0">{block.label}</span>
+                {showLabelBadge && (
+                  <span className="font-mono-tabular font-bold shrink-0">{fmtLbl}</span>
                 )}
-                <div className="min-w-0 flex-1">
-                  <RichSpanText
-                    text={block.text}
-                    spans={block.spans}
-                    bold={block.bold || block.kind === 'heading' || block.kind === 'subheading'}
-                    italic={block.italic}
-                    underline={block.underline}
-                    textColor={block.textColor}
-                    className="leading-[1.25] text-inherit"
-                  />
-                </div>
+                {block.text && (
+                  <div className="min-w-0 flex-1">
+                    <RichSpanText
+                      text={block.text}
+                      spans={block.spans}
+                      bold={block.bold || block.kind === 'heading' || block.kind === 'subheading'}
+                      italic={block.italic}
+                      underline={block.underline}
+                      textColor={block.textColor}
+                      className="text-inherit"
+                    />
+                  </div>
+                )}
                 {actionNode && <div className="shrink-0 scale-90 origin-top-right">{actionNode}</div>}
               </div>
             </div>

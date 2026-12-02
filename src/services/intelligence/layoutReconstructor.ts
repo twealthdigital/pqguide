@@ -2105,7 +2105,25 @@ export function buildBlocksFromStructuredText(params: {
       continue;
     }
 
-    // 6. Sub-question / option
+    // 6. Sub-question / option (including compact 1(a) / 1a.)
+    const combinedSubMatch = trimmed.match(
+      /^(\d{1,3}[a-h][.)]|\d{1,3}\s*\([a-h]\)(?:\s*\((?:i{1,3}|iv|vi{0,3}|ix|x)\))?)\s+(.+)$/i
+    );
+    if (combinedSubMatch) {
+      blocks.push({
+        id: nextId('subq'),
+        kind: 'subquestion',
+        pageNumber,
+        label: combinedSubMatch[1],
+        text: injectInlineLatexIntoText(combinedSubMatch[2]),
+        indentLevel: Math.max(1, indentLevel),
+        uncertain: Boolean(findMatchingUncertain(combinedSubMatch[2], uncertainSpans)),
+        uncertainReason: findMatchingUncertain(combinedSubMatch[2], uncertainSpans),
+      });
+      i += 1;
+      continue;
+    }
+
     const subMatch = trimmed.match(/^(\([a-z0-9]{1,4}\)|[A-Ea-e][.)]|[ivxlcdm]{1,4}[.)])\s+(.+)$/);
     if (subMatch) {
       blocks.push({

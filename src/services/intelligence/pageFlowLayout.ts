@@ -37,12 +37,16 @@ export interface FlowRow {
 }
 
 export interface FlowBand {
-  kind: 'full' | 'columns';
+  kind: 'full' | 'columns' | 'letterhead';
   /** Rows of a full-width band. */
   rows: FlowRow[];
   /** Rows of the left / right column of a two-column band. */
   left: FlowRow[];
   right: FlowRow[];
+  /** Optional logo + stacked centered headings when logo sits beside university header. */
+  letterheadLogo?: FlowItem;
+  letterheadSide?: 'left' | 'right';
+  letterheadRows?: FlowRow[];
   y0: number;
   y1: number;
   gapBefore: number;
@@ -295,8 +299,64 @@ export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
   const contentX0 = Math.min(...items.map(i => i.x));
   const contentX1 = Math.min(pageWidth, Math.max(...items.map(i => i.x + i.width)));
   const mid = (contentX0 + contentX1) / 2;
-  const gutter = Math.max(8, (contentX1 - contentX0) * 0.04);
   const contentW = Math.max(1, contentX1 - contentX0);
+  const gutter = Math.max(8, contentW * 0.04);
+
+  // Detect upper-left / upper-right university logo sitting beside stacked centered/wide headings
+  let letterheadBand: FlowBand | null = null;
+  let bodyItems = items;
+  const topLogo = items.find(
+    (i) => i.block.kind === 'logo' && i.y <= pageHeight * 0.25 && i.width <= contentW * 0.42
+  );
+  if (topLogo) {
+    const logoOnLeft = topLogo.x + topLogo.width / 2 < mid;
+    const companions = items.filter((it) => {
+      if (it === topLogo) return false;
+      if (it.block.kind !== 'heading' && it.block.kind !== 'subheading' && it.block.kind !== 'header' && it.block.kind !== 'paragraph') {
+        return false;
+      }
+      const withinY = it.y <= topLogo.y + topLogo.height + 28 && it.y + it.height >= topLogo.y - 20;
+      if (!withinY) return false;
+      return logoOnLeft
+        ? it.x >= topLogo.x + topLogo.width - 12 || it.x + it.width > mid
+        : it.x + it.width <= topLogo.x + 12 || it.x < mid;
+    });
+    if (companions.length >= 1) {
+      const lhSet = new Set<FlowItem>([topLogo, ...companions]);
+      const lhAll = items.filter((it) => lhSet.has(it));
+      const span = rowSpan(lhAll);
+      letterheadBand = {
+        kind: 'letterhead',
+        rows: [],
+        left: [],
+        right: [],
+        letterheadLogo: topLogo,
+        letterheadSide: logoOnLeft ? 'left' : 'right',
+        letterheadRows: buildRows(companions),
+        y0: span.y0,
+        y1: span.y1,
+        gapBefore: 0,
+        contentX0,
+        contentX1,
+        leftSpan: { x0: contentX0, x1: mid },
+        rightSpan: { x0: mid, x1: contentX1 },
+      };
+      bodyItems = items.filter((it) => !lhSet.has(it));
+    }
+  }
+
+  if (bodyItems.length === 0 && letterheadBand) {
+    return {
+      pageWidth,
+      pageHeight,
+      contentX0,
+      contentX1,
+      bands: [letterheadBand],
+      droppedBlockIds: droppedIds,
+      twoColumn: false,
+      unpositioned,
+    };
+  }
 
   const sideOf = (item: FlowItem): Side => {
     if (item.block.kind === 'rule' && item.width >= contentW * 0.45) return 'full';
@@ -314,29 +374,31 @@ export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
     return item.x + item.width / 2 < mid ? 'left' : 'right';
   };
 
-  const sides = new Map<FlowItem, Side>(items.map(i => [i, sideOf(i)]));
-  const leftItems = items.filter(i => sides.get(i) === 'left');
-  const rightItems = items.filter(i => sides.get(i) === 'right');
+  const sides = new Map<FlowItem, Side>(bodyItems.map(i => [i, sideOf(i)]));
+  const leftItems = bodyItems.filter(i => sides.get(i) === 'left');
+  const rightItems = bodyItems.filter(i => sides.get(i) === 'right');
   const verticallyShared = leftItems.some(l => rightItems.some(r => Math.min(l.y + l.height, r.y + r.height) > Math.max(l.y, r.y)));
   const twoColumn = leftItems.length >= 2 && rightItems.length >= 2 && verticallyShared;
 
   if (!twoColumn) {
-    const rows = buildRows(items);
-    const span = rowSpan(items);
+    const rows = buildRows(bodyItems);
+    const span = rowSpan(bodyItems);
+    const fullBand: FlowBand = {
+      kind: 'full', rows, left: [], right: [], y0: span.y0, y1: span.y1,
+      gapBefore: letterheadBand ? Math.max(0, span.y0 - letterheadBand.y1) : 0,
+      contentX0, contentX1,
+      leftSpan: { x0: contentX0, x1: mid }, rightSpan: { x0: mid, x1: contentX1 },
+    };
     return {
       pageWidth, pageHeight, contentX0, contentX1, twoColumn: false, droppedBlockIds: droppedIds, unpositioned,
-      bands: [{
-        kind: 'full', rows, left: [], right: [], y0: span.y0, y1: span.y1, gapBefore: 0,
-        contentX0, contentX1,
-        leftSpan: { x0: contentX0, x1: mid }, rightSpan: { x0: mid, x1: contentX1 },
-      }],
+      bands: letterheadBand ? [letterheadBand, fullBand] : [fullBand],
     };
   }
 
   const leftSpan = { x0: contentX0, x1: mid - gutter / 2 };
   const rightSpan = { x0: mid + gutter / 2, x1: contentX1 };
 
-  const ordered = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
+  const ordered = [...bodyItems].sort((a, b) => a.y - b.y || a.x - b.x);
   const bandsRaw: Array<{ kind: 'full' | 'columns'; items: FlowItem[] }> = [];
   for (const item of ordered) {
     const kind = sides.get(item) === 'full' ? 'full' : 'columns';
@@ -346,8 +408,8 @@ export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
   }
 
   const vLines = (page.shapes || []).filter((s) => s.kind === 'vline' && Math.abs(s.bbox.x - mid) <= contentW * 0.12);
-  const bands: FlowBand[] = [];
-  let prevBottom: number | null = null;
+  const bands: FlowBand[] = letterheadBand ? [letterheadBand] : [];
+  let prevBottom: number | null = letterheadBand ? letterheadBand.y1 : null;
   for (const raw of bandsRaw) {
     const span = rowSpan(raw.items);
     const hasVerticalDivider =

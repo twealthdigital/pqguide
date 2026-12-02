@@ -582,6 +582,49 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
       combinedReport.questions[0]?.subquestions.map((s) => s.label),
       ['(a)', '(b)', '(c)(i)']
     );
+
+    const mixedHierarchy = parseAcademicExamStructure({
+      fileName: 'mixed_hierarchy.png',
+      pages: [
+        {
+          pageNumber: 1,
+          text: [
+            '1. First main question.',
+            '   (a) First alpha subquestion.',
+            '   (b) Second alpha subquestion.',
+            '2. Second main question.',
+            '   (i) First roman subquestion.',
+            '   (ii) Second roman subquestion.',
+            '3a. Attached alpha subquestion.',
+            '3b) Second attached alpha subquestion.',
+          ].join('\n'),
+          wordCount: 40,
+          ocrApplied: false,
+          ocrConfidence: null,
+          diagrams: [],
+          tables: [],
+          formulas: [],
+          warnings: [],
+        },
+      ],
+    });
+    assert.equal(mixedHierarchy.totalDetectedQuestions, 3);
+    assert.deepEqual(
+      mixedHierarchy.questions.map((q) => q.questionNumber),
+      ['1', '2', '3']
+    );
+    assert.deepEqual(
+      mixedHierarchy.questions[0]?.subquestions.map((s) => s.label),
+      ['(a)', '(b)']
+    );
+    assert.deepEqual(
+      mixedHierarchy.questions[1]?.subquestions.map((s) => s.label),
+      ['(i)', '(ii)']
+    );
+    assert.deepEqual(
+      mixedHierarchy.questions[2]?.subquestions.map((s) => s.label),
+      ['(a)', '(b)']
+    );
   });
 });
 

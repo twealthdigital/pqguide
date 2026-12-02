@@ -2948,6 +2948,8 @@ class ArchiveRepository {
         cropBbox: blk.cropBbox,
         coordinateGranularity: blk.coordinateGranularity,
         bbox: blk.bbox,
+        normalizedBbox: blk.normalizedBbox,
+        relationship: blk.relationship,
       };
     };
 
@@ -2975,6 +2977,7 @@ class ArchiveRepository {
       formulas: cleanFormulas,
       shapes: page.shapes,
       blocks: (page.blocks ?? []).map(sanitizeBlock),
+      layoutIr: page.layoutIr,
       warnings: [],
     };
   }

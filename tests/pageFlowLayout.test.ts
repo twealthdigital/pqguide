@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 import type { ExtractedPageContent, ReconstructedBlock } from '../src/core/types.ts';
 import { dedupeOverlappingBlocks, planPageFlow, type FlowRow } from '../src/services/intelligence/pageFlowLayout.ts';
+import { validateAndCorrectVisualLayout } from '../src/services/intelligence/visualLayoutValidator.ts';
 
 let n = 0;
 const block = (partial: Partial<ReconstructedBlock> & { bbox: { x: number; y: number; width: number; height: number } }): ReconstructedBlock => ({
@@ -101,5 +102,67 @@ describe('page flow layout (no colliding text)', () => {
     assert.ok(allIds.includes(ruleBlk.id));
     assert.ok(allIds.includes('flow-h2'));
     assert.ok(!allIds.includes('flow-u1'));
+  });
+
+  test('pairs upper-left university logo beside stacked headings in a letterhead band', () => {
+    const logo = block({
+      kind: 'logo',
+      bbox: { x: 60, y: 40, width: 110, height: 110 },
+      originalCropDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    });
+    const univ = block({ kind: 'heading', headingLevel: 1, alignment: 'center', text: 'UNIVERSITY OF LAGOS', bbox: { x: 240, y: 45, width: 520, height: 34 } });
+    const fac = block({ kind: 'subheading', headingLevel: 2, alignment: 'center', text: 'Faculty of Science', bbox: { x: 300, y: 88, width: 400, height: 26 } });
+    const dept = block({ kind: 'subheading', headingLevel: 3, alignment: 'center', text: 'Department of Physics', bbox: { x: 310, y: 120, width: 380, height: 22 } });
+    const q1 = block({ kind: 'question', label: '1.', text: 'State Newton second law.', bbox: { x: 60, y: 240, width: 880, height: 32 } });
+
+    const plan = planPageFlow(page([logo, univ, fac, dept, q1]));
+    assert.equal(plan.bands[0]?.kind, 'letterhead');
+    assert.equal(plan.bands[0]?.letterheadSide, 'left');
+    assert.equal(plan.bands[0]?.letterheadLogo?.block.id, logo.id);
+    assert.equal(flatten(plan.bands[0]?.letterheadRows ?? []).length, 3);
+    assert.equal(plan.bands[1]?.kind, 'full');
+    assert.deepEqual(flatten(plan.bands[1]?.rows ?? []), [q1.id]);
+  });
+
+  test('validateAndCorrectVisualLayout generates 0..1000 normalized IR, fixes spurious tables, and calibrates heading hierarchy', () => {
+    const rawPage: ExtractedPageContent = {
+      pageNumber: 1,
+      text: 'UNIVERSITY OF ABUJA\nFaculty of Engineering\n1. Evaluate $x^{2}$',
+      wordCount: 9,
+      ocrApplied: true,
+      ocrConfidence: 92,
+      pageWidth: 1000,
+      pageHeight: 2000,
+      diagrams: [{ id: 'fig-1', pageNumber: 1, caption: 'Figure 1: Circuit', kind: 'diagram', bbox: { x: 100, y: 600, width: 300, height: 220 }, originalCropDataUrl: 'data:image/png;base64,AA==' }],
+      tables: [],
+      formulas: [],
+      warnings: [],
+      shapes: [{ id: 'sh-rule-1', kind: 'double_rule', bbox: { x: 50, y: 260, width: 900, height: 8 } }],
+      blocks: [
+        block({ kind: 'heading', text: 'UNIVERSITY OF ABUJA', bbox: { x: 200, y: 40, width: 600, height: 38 } }),
+        block({ kind: 'subheading', text: 'Faculty of Engineering', bbox: { x: 260, y: 90, width: 480, height: 26 } }),
+        block({ kind: 'paragraph', text: 'Answer all questions', bbox: { x: 60, y: 150, width: 300, height: 20 } }),
+        block({ kind: 'question', label: '1.', text: 'Evaluate $x^{2} + y^{2}$ using Figure 1.', bbox: { x: 60, y: 310, width: 700, height: 28 } }),
+        block({ kind: 'diagram', bbox: { x: 100, y: 600, width: 300, height: 220 }, diagram: { id: 'fig-1', pageNumber: 1, caption: 'Figure 1: Circuit', kind: 'diagram', originalCropDataUrl: 'data:image/png;base64,AA==' } }),
+        // Spurious non-Vision table overlapping the diagram
+        block({ kind: 'table', bbox: { x: 95, y: 595, width: 310, height: 230 }, table: { id: 't-spurious', pageNumber: 1, headers: ['a'], rows: [['b']] } }),
+      ],
+    };
+
+    const validated = validateAndCorrectVisualLayout(rawPage);
+    assert.ok(validated.layoutIr);
+    assert.equal(validated.layoutIr.coordinateScale, 1000);
+    assert.equal(validated.visualValidation?.passed, true);
+    assert.ok(validated.visualValidation?.correctionsApplied.some((c) => c.includes('spurious_diagram_tables')));
+    assert.ok(validated.visualValidation?.correctionsApplied.some((c) => c.includes('shape_rules')));
+    assert.ok(validated.blocks?.some((b) => b.kind === 'rule' && b.underline === true));
+
+    const univBlk = validated.blocks?.find((b) => b.text === 'UNIVERSITY OF ABUJA');
+    const facBlk = validated.blocks?.find((b) => b.text === 'Faculty of Engineering');
+    const bodyBlk = validated.blocks?.find((b) => b.kind === 'question');
+    assert.ok((univBlk?.fontSizeEstimate ?? 0) > (facBlk?.fontSizeEstimate ?? 0));
+    assert.ok((facBlk?.fontSizeEstimate ?? 0) > (bodyBlk?.fontSizeEstimate ?? 0));
+    assert.deepEqual(univBlk?.normalizedBbox, { x: 200, y: 20, width: 600, height: 19 });
+    assert.equal(bodyBlk?.relationship?.nearDiagramId, 'fig-1');
   });
 });

@@ -104,6 +104,7 @@ import {
   type PdfPlacedTokenInput,
 } from './layoutReconstructor';
 import { parseAcademicExamStructure } from './academicQuestionParser';
+import { validateAndCorrectVisualLayout } from './visualLayoutValidator';
 import {
   createBackendHandwritingAdapter,
   queryServerOcrCapabilities,
@@ -2967,49 +2968,51 @@ async function processPdfBuffer(params: {
         ? renderedPreviewUrl
         : undefined;
 
-    const pageContent = enforcePageSpaceBounds({
-      pageNumber: pageNo,
-      text: cleanedPageText,
-      wordCount,
-      charCount,
-      extractionMethod,
-      ocrApplied,
-      ocrConfidence,
-      ocrEngineUsed,
-      visionFallbackUsed,
-      visionFallbackError,
-      uncertainSpans: pageSpaceUncertainSpans.length > 0 ? pageSpaceUncertainSpans : undefined,
-      perspectiveCorrected,
-      qualityMetrics: pagePrep?.qualityMetrics,
-      processingStatus: pageStatus.status,
-      isIncomplete: pageStatus.isIncomplete,
-      wasTruncated,
-      pageWidth: Math.round(unifiedW * 10) / 10,
-      pageHeight: Math.round(unifiedH * 10) / 10,
-      sourcePageWidth: Math.round(pdfPtW * 10) / 10,
-      sourcePageHeight: Math.round(pdfPtH * 10) / 10,
-      pageRotationDeg,
-      coordinateGranularity: pageGranularity,
-      columnCount,
-      wordBoxes: toExtractedWordBoxes(pageSpaceWordBoxes),
-      lineBoxes: toExtractedLineBoxes(pageSpaceLineBoxes),
-      originalPageImageUrl: canonicalPageImageUrl,
-      shapes: pageShapes.length > 0 ? pageShapes : undefined,
-      preprocessingApplied: preprocessingApplied.length > 0 ? preprocessingApplied : undefined,
-      errors: errors.length > 0 ? errors : undefined,
-      renderedPreviewUrl: distinctPreviewUrl,
-      handwritingRegions:
-        pageHandwriting?.detected ? pageHandwriting.regions : undefined,
-      omrResult: pageOmr?.detected ? pageOmr.questions : undefined,
-      formFields: pageForms?.detected ? pageForms.fields : undefined,
-      signatures: pageSignatures.length > 0 ? pageSignatures : undefined,
-      stamps: pageStamps.length > 0 ? pageStamps : undefined,
-      diagrams: pageDiagrams,
-      tables: pageTables,
-      formulas: pageFormulas,
-      blocks: pageBlocks,
-      warnings: Array.from(new Set(warnings)),
-    });
+    const pageContent = validateAndCorrectVisualLayout(
+      enforcePageSpaceBounds({
+        pageNumber: pageNo,
+        text: cleanedPageText,
+        wordCount,
+        charCount,
+        extractionMethod,
+        ocrApplied,
+        ocrConfidence,
+        ocrEngineUsed,
+        visionFallbackUsed,
+        visionFallbackError,
+        uncertainSpans: pageSpaceUncertainSpans.length > 0 ? pageSpaceUncertainSpans : undefined,
+        perspectiveCorrected,
+        qualityMetrics: pagePrep?.qualityMetrics,
+        processingStatus: pageStatus.status,
+        isIncomplete: pageStatus.isIncomplete,
+        wasTruncated,
+        pageWidth: Math.round(unifiedW * 10) / 10,
+        pageHeight: Math.round(unifiedH * 10) / 10,
+        sourcePageWidth: Math.round(pdfPtW * 10) / 10,
+        sourcePageHeight: Math.round(pdfPtH * 10) / 10,
+        pageRotationDeg,
+        coordinateGranularity: pageGranularity,
+        columnCount,
+        wordBoxes: toExtractedWordBoxes(pageSpaceWordBoxes),
+        lineBoxes: toExtractedLineBoxes(pageSpaceLineBoxes),
+        originalPageImageUrl: canonicalPageImageUrl,
+        shapes: pageShapes.length > 0 ? pageShapes : undefined,
+        preprocessingApplied: preprocessingApplied.length > 0 ? preprocessingApplied : undefined,
+        errors: errors.length > 0 ? errors : undefined,
+        renderedPreviewUrl: distinctPreviewUrl,
+        handwritingRegions:
+          pageHandwriting?.detected ? pageHandwriting.regions : undefined,
+        omrResult: pageOmr?.detected ? pageOmr.questions : undefined,
+        formFields: pageForms?.detected ? pageForms.fields : undefined,
+        signatures: pageSignatures.length > 0 ? pageSignatures : undefined,
+        stamps: pageStamps.length > 0 ? pageStamps : undefined,
+        diagrams: pageDiagrams,
+        tables: pageTables,
+        formulas: pageFormulas,
+        blocks: pageBlocks,
+        warnings: Array.from(new Set(warnings)),
+      })
+    );
 
     completedPdfPages += 1;
     return {
@@ -4151,48 +4154,50 @@ export async function scanSingleAcademicInput(
     const columnCount = Math.max(1, ...pageBlocks.map((b) => b.columnCount ?? 1));
 
     pages = [
-      enforcePageSpaceBounds({
-        pageNumber: 1,
-        text: ocrText,
-        wordCount: ocrText.split(/\s+/).filter(Boolean).length,
-        charCount: ocrText.replace(/\s+/g, '').length,
-        extractionMethod: 'ocr',
-        ocrApplied: true,
-        ocrConfidence: averageOcrConfidence,
-        ocrEngineUsed,
-        visionFallbackUsed,
-        visionFallbackError,
-        uncertainSpans: pageSpaceUncertainSpans.length > 0 ? pageSpaceUncertainSpans : undefined,
-        perspectiveCorrected,
-        processingStatus: pageStatus.status,
-        isIncomplete: pageStatus.isIncomplete,
-        wasTruncated: ocrText.length >= MAX_PAGE_TEXT_CHARS,
-        pageWidth: pageW || undefined,
-        pageHeight: pageH || undefined,
-        sourcePageWidth: decodedSrcW || visualW || undefined,
-        sourcePageHeight: decodedSrcH || visualH || undefined,
-        pageRotationDeg: totalRotationDeg,
-        coordinateGranularity: pageGranularity,
-        columnCount,
-        wordBoxes: toExtractedWordBoxes(pageSpaceWordBoxes),
-        lineBoxes: toExtractedLineBoxes(pageSpaceLineBoxes),
-        originalPageImageUrl: pageSpaceImageUrl,
-        shapes: pageShapes.length > 0 ? pageShapes : undefined,
-        qualityMetrics: finalPrep?.qualityMetrics,
-        preprocessingApplied: finalPrep?.appliedSteps,
-        errors: pageErrors.length > 0 ? pageErrors : undefined,
-        renderedPreviewUrl: distinctPreviewUrl,
-        handwritingRegions: handwritingAnalysis?.detected ? handwritingAnalysis.regions : undefined,
-        omrResult: omrResults?.detected ? omrResults.questions : undefined,
-        formFields: formResults?.detected ? formResults.fields : undefined,
-        signatures: signatures.length > 0 ? signatures : undefined,
-        stamps: stamps.length > 0 ? stamps : undefined,
-        diagrams: pageDiagrams,
-        tables,
-        formulas,
-        blocks: pageBlocks,
-        warnings: dedupWarnings,
-      }),
+      validateAndCorrectVisualLayout(
+        enforcePageSpaceBounds({
+          pageNumber: 1,
+          text: ocrText,
+          wordCount: ocrText.split(/\s+/).filter(Boolean).length,
+          charCount: ocrText.replace(/\s+/g, '').length,
+          extractionMethod: 'ocr',
+          ocrApplied: true,
+          ocrConfidence: averageOcrConfidence,
+          ocrEngineUsed,
+          visionFallbackUsed,
+          visionFallbackError,
+          uncertainSpans: pageSpaceUncertainSpans.length > 0 ? pageSpaceUncertainSpans : undefined,
+          perspectiveCorrected,
+          processingStatus: pageStatus.status,
+          isIncomplete: pageStatus.isIncomplete,
+          wasTruncated: ocrText.length >= MAX_PAGE_TEXT_CHARS,
+          pageWidth: pageW || undefined,
+          pageHeight: pageH || undefined,
+          sourcePageWidth: decodedSrcW || visualW || undefined,
+          sourcePageHeight: decodedSrcH || visualH || undefined,
+          pageRotationDeg: totalRotationDeg,
+          coordinateGranularity: pageGranularity,
+          columnCount,
+          wordBoxes: toExtractedWordBoxes(pageSpaceWordBoxes),
+          lineBoxes: toExtractedLineBoxes(pageSpaceLineBoxes),
+          originalPageImageUrl: pageSpaceImageUrl,
+          shapes: pageShapes.length > 0 ? pageShapes : undefined,
+          qualityMetrics: finalPrep?.qualityMetrics,
+          preprocessingApplied: finalPrep?.appliedSteps,
+          errors: pageErrors.length > 0 ? pageErrors : undefined,
+          renderedPreviewUrl: distinctPreviewUrl,
+          handwritingRegions: handwritingAnalysis?.detected ? handwritingAnalysis.regions : undefined,
+          omrResult: omrResults?.detected ? omrResults.questions : undefined,
+          formFields: formResults?.detected ? formResults.fields : undefined,
+          signatures: signatures.length > 0 ? signatures : undefined,
+          stamps: stamps.length > 0 ? stamps : undefined,
+          diagrams: pageDiagrams,
+          tables,
+          formulas,
+          blocks: pageBlocks,
+          warnings: dedupWarnings,
+        })
+      ),
     ];
   } else if (magicCheck.format === 'pdf') {
     throwIfAborted(options?.signal);
@@ -4305,7 +4310,7 @@ export async function scanSingleAcademicInput(
       errors: [],
     });
     pages = [
-      {
+      validateAndCorrectVisualLayout({
         pageNumber: 1,
         text: docxOut.text,
         wordCount: docxOut.text.split(/\s+/).filter(Boolean).length,
@@ -4321,7 +4326,7 @@ export async function scanSingleAcademicInput(
         formulas,
         blocks: docxOut.blocks,
         warnings: pageWarnings,
-      },
+      }),
     ];
     const docxMs = Date.now() - docxStart;
     moduleReports.push(
@@ -4366,7 +4371,7 @@ export async function scanSingleAcademicInput(
       diagrams: [],
     });
     pages = [
-      {
+      validateAndCorrectVisualLayout({
         pageNumber: 1,
         text: decoded,
         wordCount: decoded.split(/\s+/).filter(Boolean).length,
@@ -4382,7 +4387,7 @@ export async function scanSingleAcademicInput(
         formulas,
         blocks: textBlocks,
         warnings: pageWarnings,
-      },
+      }),
     ];
     moduleReports.push(
       { module: 'advanced_tables', status: 'executed', durationMs: Date.now() - txtStart },
@@ -4460,7 +4465,7 @@ export async function scanSingleAcademicInput(
         });
       }
 
-      return {
+      return validateAndCorrectVisualLayout({
         ...pg,
         text: cleanedText,
         headerLines: detectedHeaders.length > 0 ? detectedHeaders : pg.headerLines,
@@ -4468,7 +4473,7 @@ export async function scanSingleAcademicInput(
         blocks: updatedBlocks,
         charCount: cleanedText.replace(/\s+/g, '').length,
         wordCount: cleanedText.split(/\s+/).filter(Boolean).length,
-      };
+      });
     });
   }
 

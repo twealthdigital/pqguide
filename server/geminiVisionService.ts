@@ -18,6 +18,7 @@ import type {
   ExtractedFormula,
   ExtractedTable,
   MergedTableCellSpan,
+  NormalizedRect,
   ReconstructedBlock,
   ReconstructedBlockKind,
   UncertainSpan,
@@ -345,6 +346,21 @@ export function boxToPixelRect(
   };
 }
 
+/** [ymin,xmin,ymax,xmax] 0-1000 -> resolution-independent NormalizedRect (x,y,width,height on 0..1000). */
+export function boxToNormalizedRect(box: unknown): NormalizedRect | undefined {
+  if (!Array.isArray(box) || box.length !== 4 || !box.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return undefined;
+  }
+  const [ymin, xmin, ymax, xmax] = (box as number[]).map((n) => clamp(n, 0, 1000));
+  if (ymax <= ymin || xmax <= xmin) return undefined;
+  return {
+    x: Math.round(xmin * 10) / 10,
+    y: Math.round(ymin * 10) / 10,
+    width: Math.max(1, Math.round((xmax - xmin) * 10) / 10),
+    height: Math.max(1, Math.round((ymax - ymin) * 10) / 10),
+  };
+}
+
 function stripMathDelimiters(latex: string): string {
   let s = latex.trim();
   if (s.startsWith('$$') && s.endsWith('$$') && s.length >= 4) s = s.slice(2, -2);
@@ -448,6 +464,7 @@ export function normalizeGeminiPage(raw: unknown, ctx: NormalizeContext): SuryaN
     const kind = KIND_MAP[geminiKind];
     const id = `gv-p${pageNumber}-b${order}`;
     const bbox = boxToPixelRect(b.box, width, height);
+    const normalizedBbox = boxToNormalizedRect(b.box);
     const text = asString(b.text);
     const label = asString(b.label, 24).trim() || undefined;
     let uncertain = b.uncertain === true;
@@ -468,11 +485,17 @@ export function normalizeGeminiPage(raw: unknown, ctx: NormalizeContext): SuryaN
       underline: b.underline === true ? true : undefined,
       coordinateGranularity: bbox ? 'block' : 'none',
       bbox,
+      normalizedBbox,
     };
     const fontSizePt = asInt(b.fontSizePt, 6, 72);
     if (fontSizePt) {
       block.fontSizeEstimate = Math.round(fontSizePt * (width / 595) * 10) / 10;
       block.fontSizeConfidence = 'estimated';
+      block.lineSpacingPx = Math.round(block.fontSizeEstimate * 1.42 * 10) / 10;
+    } else if ((kind === 'heading' || kind === 'subheading') && bbox && bbox.height >= 10) {
+      block.fontSizeEstimate = Math.round(clamp(bbox.height * 0.72, 10, 32) * 10) / 10;
+      block.fontSizeConfidence = 'estimated';
+      block.lineSpacingPx = Math.round(block.fontSizeEstimate * 1.35 * 10) / 10;
     }
     if ((kind === 'heading' || kind === 'subheading') && typeof b.headingLevel === 'number') {
       const lvl = clamp(Math.round(b.headingLevel), 1, 3);
@@ -588,7 +611,10 @@ export function normalizeGeminiPage(raw: unknown, ctx: NormalizeContext): SuryaN
         let prefix = '';
         if (label && (geminiKind === 'question' || geminiKind === 'subquestion' || geminiKind === 'option')) {
           const cleanLabel = /^\d+$/.test(label) && geminiKind === 'question' ? `${label}.` : label;
-          prefix = `${cleanLabel} `;
+          const trimmedText = text.trimStart();
+          if (!trimmedText.startsWith(cleanLabel) && !trimmedText.startsWith(label)) {
+            prefix = `${cleanLabel} `;
+          }
         }
         textParts.push(`${prefix}${text}`);
       } else if (!label) {

@@ -301,14 +301,16 @@ export function parseAcademicExamStructure(params: {
         continue;
       }
 
-      // Combined question + subquestion prefix: e.g. "1(a) State..." or "1(c)(i) Calculate..."
+      // Combined question + subquestion prefix: e.g. "1(a) State...", "1a. State...", or "1(c)(i) Calculate..."
       const combinedQSubMatch = trimmed.match(
-        /^(?:Q(?:uestion)?\s*#?\s*)?(\d{1,3})\s*(?:\.)?\s*((?:\([a-h]\))(?:\s*\((?:i{1,3}|iv|v|vi{0,3})\))?)(?:\s*[.):\-–]?\s*|\s+)(.*)$/i
+        /^(?:Q(?:uestion)?\s*#?\s*)?(\d{1,3})\s*(?:\.)?\s*(?:((?:\([a-h]\))(?:\s*\((?:i{1,3}|iv|vi{0,3}|ix|xi{0,3})\))?)|([a-h])(?=[.)]))(?:\s*[.):\-–]?\s*|\s+)(.*)$/i
       );
       if (combinedQSubMatch) {
         const normNum = normalizeQuestionNum(combinedQSubMatch[1]);
-        const subLabel = combinedQSubMatch[2].replace(/\s+/g, '').toLowerCase();
-        const subRest = (combinedQSubMatch[3] || '').trim();
+        const subLabel = combinedQSubMatch[2]
+          ? combinedQSubMatch[2].replace(/\s+/g, '').toLowerCase()
+          : `(${combinedQSubMatch[3].toLowerCase()})`;
+        const subRest = (combinedQSubMatch[4] || '').trim();
         const marks = extractMarksBadge(subRest);
         const cleanSub = sanitizeSingleLine(
           subRest.replace(/[[(]\d{1,3}\s*marks?[\])]/gi, '').trim(),
@@ -412,9 +414,9 @@ export function parseAcademicExamStructure(params: {
       }
 
       if (activeQuestion) {
-        // Subquestion matcher: (a), (b), (i), (ii), (iii), or a) / b) (when NOT uppercase A-E MCQ option)
+        // Subquestion matcher: (a), (b), (i), (ii), ..., (xv), or a) / b) (when NOT uppercase A-E MCQ option)
         const subMatch = trimmed.match(
-          /^(?:\(([a-h]|i{1,3}|iv|v|vi{0,3})\)|([a-h])\))\s+(.+)$/
+          /^(?:\(([a-h]|i{1,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xv)\)|([a-h])\))\s+(.+)$/
         );
         const isMcqLetterUpper = /^\(?[A-E][.)\]]/.test(trimmed);
 

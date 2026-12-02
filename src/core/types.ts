@@ -996,6 +996,59 @@ export type ReconstructedBlockKind =
   | 'rule'
   | 'uncertain';
 
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PageLayoutRelationship {
+  bandKind?: 'letterhead' | 'full' | 'left' | 'right';
+  parentBlockId?: string;
+  nearDiagramId?: string;
+  nearTableId?: string;
+  nearQuestionLabel?: string;
+}
+
+export interface PageLayoutElementIR {
+  blockId: string;
+  kind: ReconstructedBlockKind;
+  readingOrder: number;
+  normalizedBbox?: NormalizedRect;
+  alignment?: 'left' | 'center' | 'right';
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  headingLevel?: 1 | 2 | 3;
+  fontSizeEstimate?: number;
+  columnIndex?: number;
+  columnCount?: number;
+  relationship?: PageLayoutRelationship;
+}
+
+export interface PageLayoutIR {
+  pageNumber: number;
+  pageWidth: number;
+  pageHeight: number;
+  coordinateScale: 1000;
+  columnCount: number;
+  elements: PageLayoutElementIR[];
+}
+
+export interface VisualLayoutValidationReport {
+  passed: boolean;
+  score: number;
+  overlappingTextCount: number;
+  outOfBoundsCount: number;
+  unpositionedCount: number;
+  missingAssetCropsCount: number;
+  mathBalanceIssuesCount: number;
+  spuriousTableCount: number;
+  correctionsApplied: string[];
+  warnings: string[];
+}
+
 export interface ReconstructedBlock {
   id: string;
   kind: ReconstructedBlockKind;
@@ -1030,6 +1083,8 @@ export interface ReconstructedBlock {
   cropBbox?: { x: number; y: number; width: number; height: number };
   coordinateGranularity?: CoordinateGranularity;
   bbox?: { x: number; y: number; width: number; height: number };
+  normalizedBbox?: NormalizedRect;
+  relationship?: PageLayoutRelationship;
 }
 
 export interface ExtractedPageContent {
@@ -1101,6 +1156,8 @@ export interface ExtractedPageContent {
   headerLines?: string[];
   footerLines?: string[];
   blocks?: ReconstructedBlock[];
+  layoutIr?: PageLayoutIR;
+  visualValidation?: VisualLayoutValidationReport;
   warnings: string[];
 }
 

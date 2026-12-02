@@ -2916,8 +2916,8 @@ export async function preprocessImageForOcr(input: {
       rgba: pageSpaceRgbaFull,
       width: rectifiedWidth,
       height: rectifiedHeight,
-      maxLongEdge: 1800,
-      quality: 0.82,
+      maxLongEdge: input.fastPageSpaceOnly ? 1440 : 1800,
+      quality: input.fastPageSpaceOnly ? 0.78 : 0.82,
     });
     pageSpaceDataUrl = encodedPageSpace.dataUrl;
     pageSpaceMimeType = encodedPageSpace.mimeType;
