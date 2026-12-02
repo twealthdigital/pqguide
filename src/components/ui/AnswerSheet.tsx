@@ -31,7 +31,6 @@ interface AnswerSheetProps {
   onClose: () => void;
   /** Called once the close animation has finished; parent can unmount. */
   onExited: () => void;
-  /** Opens Subscription Paywall highlighting Tier 3 AI benefits. */
 }
 
 const EASE = 'cubic-bezier(0.32, 0.72, 0, 1)';
