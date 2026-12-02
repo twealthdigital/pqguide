@@ -22,6 +22,7 @@ export type Permission =
   | 'broadcasts:manage'
   | 'payments:read'
   | 'audit:read'
+  | 'ai:chat'
   | 'dev:reset';
 
 export const ROLE_LABELS: Readonly<Record<UserRole, string>> = {
@@ -57,6 +58,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'broadcasts:manage',
     'payments:read',
     'audit:read',
+    'ai:chat',
     'dev:reset',
   ]),
 };

@@ -18,7 +18,7 @@ export type NodeHttpResponse = ServerResponse & {
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_DOC_BODY_BYTES = 8 * 1024 * 1024;
 
-function sendJson(
+export function sendJson(
   res: NodeHttpResponse,
   statusCode: number,
   data: unknown,
@@ -34,7 +34,7 @@ function sendJson(
   res.end(JSON.stringify(data));
 }
 
-function getHeaderSingle(
+export function getHeaderSingle(
   req: NodeHttpRequest,
   name: string
 ): string | undefined {
@@ -44,7 +44,7 @@ function getHeaderSingle(
   return undefined;
 }
 
-function isRequestHttps(req: NodeHttpRequest): boolean {
+export function isRequestHttps(req: NodeHttpRequest): boolean {
   const proto = getHeaderSingle(req, 'x-forwarded-proto');
   if (proto) {
     return proto.split(',')[0].trim().toLowerCase() === 'https';
@@ -53,7 +53,7 @@ function isRequestHttps(req: NodeHttpRequest): boolean {
   return Boolean(sock?.encrypted);
 }
 
-function checkSameOriginRequest(req: NodeHttpRequest): { ok: true } | { ok: false; error: string } {
+export function checkSameOriginRequest(req: NodeHttpRequest): { ok: true } | { ok: false; error: string } {
   const fetchSite = getHeaderSingle(req, 'sec-fetch-site')?.toLowerCase();
   if (fetchSite === 'cross-site') {
     return { ok: false, error: 'Cross-site requests are not permitted.' };

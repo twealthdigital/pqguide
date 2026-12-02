@@ -8,6 +8,7 @@ import {
   createSuperAdminHttpHandlers,
 } from './server/httpAdapter.ts';
 import { createOtpEngine, type OtpEngineDeps } from './server/otpService.ts';
+import { createAiAccessHandlers } from './server/aiAccess.ts';
 import { createRepoFlowHandlers } from './server/repoFlowService.ts';
 import { createSuperAdminEngine } from './server/superAdminService.ts';
 
@@ -40,6 +41,11 @@ export function createApiApp(deps?: OtpEngineDeps) {
     ? createDocumentHttpHandlers()
     : createDocumentHttpHandlers();
   const repoFlowHandlers = createRepoFlowHandlers();
+  const aiAccessHandlers = createAiAccessHandlers(
+    deps
+      ? createSuperAdminEngine({ ...deps, otpEngine })
+      : undefined
+  );
 
   app.get('/api/auth/email-otp/status', (req: Request, res: Response) => {
     void handlers.handleStatus(req, res);
@@ -155,6 +161,15 @@ export function createApiApp(deps?: OtpEngineDeps) {
 
   app.post('/api/repo/push', (req: Request, res: Response) => {
     void repoFlowHandlers.handlePush(req, res);
+  });
+
+  // Conversational AI: Super Admin ONLY. Default-deny for everything under /api/ai.
+  app.get('/api/ai/access', (req: Request, res: Response) => {
+    void aiAccessHandlers.handleAccess(req, res);
+  });
+
+  app.all('/api/ai/*', (req: Request, res: Response) => {
+    void aiAccessHandlers.handleDenyByDefault(req, res);
   });
 
   return app;
