@@ -2131,6 +2131,8 @@ export const ScannedPageSideBySide: React.FC<{
             : 'Native PDF';
   const engineBadge = !showTechnical
     ? null
+    : page.ocrEngineUsed === 'gemini_vision'
+      ? 'Gemini Vision'
     : page.ocrEngineUsed === 'surya'
       ? 'Surya Layout OCR'
       : page.ocrEngineUsed === 'hybrid_surya_tesseract'

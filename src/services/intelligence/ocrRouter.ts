@@ -36,6 +36,12 @@ export interface ClientOcrCapabilities {
   vision: {
     available: boolean;
     provider: string;
+    configured?: boolean;
+    verified?: boolean;
+    structured?: boolean;
+    model?: string;
+    errorCode?: string;
+    error?: string;
   };
   handwriting: {
     available: boolean;

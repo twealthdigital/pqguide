@@ -1080,6 +1080,7 @@ export interface ExtractedPageContent {
   originalPageImageUrl?: string;
   ocrEngineUsed?:
     | 'surya'
+    | 'gemini_vision'
     | 'tesseract'
     | 'vision'
     | 'hybrid_tesseract_vision'

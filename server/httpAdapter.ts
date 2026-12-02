@@ -511,6 +511,23 @@ export function createDocumentHttpHandlers(
     }
     const localLangs = await refreshInstalledOcrLanguagesNode();
     const caps = suryaService.detectCapabilities(localLangs);
+    // A key being present does not mean Gemini works. Verify with a real (cached) image request
+    // and only advertise vision as available when it succeeds.
+    if (caps.vision.provider === 'gemini' && caps.vision.configured && typeof engine.probeVisionHealth === 'function') {
+      const health = await engine.probeVisionHealth();
+      caps.vision.verified = health.state === 'ready';
+      caps.vision.available = health.state === 'ready';
+      caps.vision.model = health.model;
+      if (health.state !== 'ready') {
+        caps.vision.errorCode = health.code;
+        caps.vision.error = health.error;
+        caps.handwriting.available = caps.handwriting.mode === 'trocr_service';
+        if (caps.handwriting.mode === 'vision_htr') caps.handwriting.mode = 'detector_only';
+        caps.languages.notes.push(
+          `Gemini Vision is configured but not working (${health.code ?? 'error'}); using local OCR. ${health.error ?? ''}`.trim()
+        );
+      }
+    }
     sendJson(res, 200, caps);
   }
 

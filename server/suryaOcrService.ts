@@ -141,8 +141,18 @@ export interface OcrCapabilitiesSnapshot {
     cliConfigured: boolean;
   };
   vision: {
+    /** True only when the provider can actually process an image (verified for Gemini by the HTTP handler). */
     available: boolean;
     provider: 'gemini' | 'openai_compatible' | 'disabled' | 'unconfigured';
+    /** A key/endpoint is present. This alone does NOT mean the provider works. */
+    configured?: boolean;
+    /** True once a real image request has succeeded recently. */
+    verified?: boolean;
+    /** Provider returns structured page reconstruction (blocks/LaTeX/tables), not just text. */
+    structured?: boolean;
+    model?: string;
+    errorCode?: string;
+    error?: string;
   };
   handwriting: {
     available: boolean;
@@ -761,6 +771,9 @@ export function createSuryaOcrService(deps?: SuryaServiceDeps) {
       vision: {
         available: visionAvailable,
         provider: visionProvider,
+        configured: visionAvailable,
+        verified: false,
+        structured: visionProvider === 'gemini',
       },
       handwriting: {
         available: htrMode !== 'detector_only',

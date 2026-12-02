@@ -40,6 +40,7 @@ import {
   queryServerOcrCapabilities,
   selectOptimalOcrPlan,
   type OcrEngineMode,
+  type SuryaNormalizedPageResult,
   type SuryaOcrRunner,
 } from './ocrRouter';
 
@@ -51,6 +52,9 @@ export interface VisionOcrRunnerInput {
   mimeType: string;
   pageNumber?: number;
   reason?: string;
+  /** Ask the provider for structured page reconstruction (blocks, LaTeX, tables) when it supports it. */
+  structured?: boolean;
+  languages?: string[];
   signal?: AbortSignal;
 }
 
@@ -62,6 +66,9 @@ export interface VisionOcrRunnerResult {
   text?: string;
   confidenceEstimate?: number;
   uncertainSpans?: UncertainSpan[];
+  /** Structured reconstruction in the same normalized shape Surya returns. */
+  page?: SuryaNormalizedPageResult;
+  errorCode?: string;
   error?: string;
 }
 
@@ -132,6 +139,7 @@ export interface OcrExecutionResult {
   passesRun: number;
   ocrEngineUsed:
     | 'surya'
+    | 'gemini_vision'
     | 'tesseract'
     | 'vision'
     | 'hybrid_tesseract_vision'
@@ -1437,9 +1445,23 @@ async function defaultBrowserVisionOcrRunner(
         mimeType: input.mimeType,
         pageNumber: input.pageNumber,
         reason: input.reason,
+        structured: input.structured === true,
+        languages: input.languages,
       }),
     });
-    const payload = (await res.json()) as VisionOcrRunnerResult;
+    let payload: VisionOcrRunnerResult;
+    try {
+      payload = (await res.json()) as VisionOcrRunnerResult;
+    } catch {
+      return {
+        ok: false,
+        providerAvailable: true,
+        error: `Vision OCR returned an unreadable response (HTTP ${res.status}).`,
+      };
+    }
+    if (!res.ok && payload.ok !== false) {
+      return { ok: false, providerAvailable: true, error: `Vision OCR failed (HTTP ${res.status}).` };
+    }
     return payload;
   } catch (err) {
     if ((err as { name?: string })?.name === 'AbortError') throw err;
@@ -1640,6 +1662,114 @@ export async function recognizeWithTesseractPool(
         : undefined,
     }));
   };
+
+  // Tier 0 (Gemini Vision, primary): visual understanding + document reconstruction.
+  // Runs first when a structured Vision provider is verified available (or a custom runner is
+  // forced with visionFallback='always'). Failures are surfaced as warnings, never swallowed.
+  let prefetchedVision: VisionOcrRunnerResult | undefined;
+  let tier0VisionError: string | undefined;
+  {
+    const visionPolicy = input.visionFallback ?? 'auto';
+    const structuredVisionReady = input.visionOcrRunner
+      ? visionPolicy === 'always'
+      : Boolean(capabilities?.vision?.available && capabilities.vision.structured);
+    const tier0Image =
+      basePrep?.ocrDataUrl ??
+      input.imageDataUrl ??
+      (input.bytes ? uint8ToBase64DataUrl(input.bytes, input.mimeType || 'image/png') : '');
+    if (
+      visionPolicy !== 'off' &&
+      input.engineMode !== 'tesseract' &&
+      structuredVisionReady &&
+      tier0Image &&
+      !input.signal?.aborted
+    ) {
+      const tier0Mime = tier0Image.startsWith('data:image/jpeg')
+        ? 'image/jpeg'
+        : tier0Image.startsWith('data:image/webp')
+          ? 'image/webp'
+          : 'image/png';
+      input.onOcrProgress?.(15, 'Reading page layout, maths and tables with Gemini Vision');
+      const tier0Runner = input.visionOcrRunner ?? defaultBrowserVisionOcrRunner;
+      try {
+        prefetchedVision = await tier0Runner({
+          imageBase64: tier0Image,
+          mimeType: tier0Mime,
+          pageNumber: input.pageNumber,
+          reason: visionPolicy === 'always' ? 'explicit_vision_mode' : 'primary_structured_vision',
+          structured: true,
+          languages: input.language?.includes('yor') ? ['en', 'yo'] : ['en'],
+          signal: input.signal,
+        });
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') throw err;
+        prefetchedVision = {
+          ok: false,
+          providerAvailable: true,
+          error: err instanceof Error ? err.message : 'Vision OCR request failed.',
+        };
+      }
+      const vPage = prefetchedVision.page;
+      if (prefetchedVision.ok && vPage && vPage.text.trim().length > 0) {
+        const tx = basePrep?.ocrToPageTransform;
+        const cleaned = cleanOcrOutputText(vPage.text);
+        const reported = typeof vPage.confidence === 'number' ? vPage.confidence : 60;
+        const conf = Math.max(0, Math.min(VISION_CONFIDENCE_CEILING, reported));
+        const uncertain = (vPage.uncertainSpans ?? []).slice();
+        for (const sp of detectMathUncertainty(cleaned)) {
+          if (!uncertain.some((u) => u.text === sp.text)) uncertain.push(sp);
+        }
+        const modelLabel = prefetchedVision.modelUsed || prefetchedVision.provider || 'gemini';
+        warnings.push(...(vPage.warnings ?? []));
+        warnings.push(
+          `Page structure, maths and tables were reconstructed by Gemini Vision (${modelLabel}). It is not independently verified; check it against the original.`
+        );
+        return {
+          text: cleaned,
+          confidence: conf,
+          warnings,
+          preprocessed: basePrep,
+          orientationCorrectedDeg: 0,
+          pageWidth: basePrep?.pageSpaceWidth ?? basePrep?.width,
+          pageHeight: basePrep?.pageSpaceHeight ?? basePrep?.height,
+          pageRotationDeg: basePrep?.totalRotationDeg ?? 0,
+          ocrToPageTransform: tx,
+          psmUsed: 'GEMINI_VISION_STRUCTURED',
+          passesRun: 1,
+          ocrEngineUsed: 'gemini_vision',
+          visionFallbackUsed: false,
+          uncertainSpans: mapUncertainSpans(uncertain, tx),
+          wordBoxes: [],
+          lineBoxes: [],
+          coordinateGranularity: vPage.blocks.some((b) => b.bbox) ? 'block' : 'none',
+          perspectiveCorrected: basePrep?.perspectiveCorrected,
+          suryaBlocks: mapSuryaBlocksToPage(vPage.blocks, tx),
+          suryaEquations: tx
+            ? vPage.equations?.map((f) => ({
+                ...f,
+                bbox: f.bbox ? mapOcrBoxToPageSpace(f.bbox, tx) : undefined,
+              }))
+            : vPage.equations,
+          suryaTables: tx
+            ? vPage.tables?.map((t) => ({
+                ...t,
+                bbox: t.bbox ? mapOcrBoxToPageSpace(t.bbox, tx) : undefined,
+              }))
+            : vPage.tables,
+          engineRoutingReason: 'Gemini Vision structured reconstruction (primary).',
+        };
+      }
+      if (!prefetchedVision.ok || !vPage) {
+        // Not structured or failed. Never silent: record why, then continue with local engines.
+        if (prefetchedVision.error) {
+          tier0VisionError = prefetchedVision.error;
+          warnings.push(
+            `Gemini Vision could not read this page (${prefetchedVision.error}); using local OCR instead.`
+          );
+        }
+      }
+    }
+  }
 
   if (routingPlan.trySuryaFirst) {
     const suryaImageDataUrl =
@@ -2074,7 +2204,7 @@ export async function recognizeWithTesseractPool(
   // Pass 6: Optional Hybrid Vision OCR Fallback for difficult / low-confidence / uncertain pages
   let ocrEngineUsed: OcrExecutionResult['ocrEngineUsed'] = 'tesseract';
   let visionFallbackUsed = false;
-  let visionFallbackError: string | undefined;
+  let visionFallbackError: string | undefined = tier0VisionError;
   let uncertainSpans = best.uncertainSpans.slice();
 
   const visionMode = input.visionFallback ?? 'auto';
@@ -2083,9 +2213,21 @@ export async function recognizeWithTesseractPool(
   const highNoise = bestScore.noiseRatio > 0.14;
   const multiUncertain = uncertainSpans.length >= 3;
 
+  // The server already verified (via a real image request) that Vision cannot process images:
+  // do not burn a doomed request per page, and say so instead of staying silent.
+  const visionKnownDown = Boolean(
+    !input.visionOcrRunner && capabilities?.vision && !capabilities.vision.available
+  );
+  if (visionKnownDown && visionMode === 'always') {
+    const why = capabilities?.vision?.error ?? 'provider not available';
+    visionFallbackError = visionFallbackError ?? why;
+    warnings.push(`Gemini Vision is not available (${why}); this page was read with local OCR only.`);
+  }
+
   const shouldTryVision =
     !input.signal?.aborted &&
     visionMode !== 'off' &&
+    !visionKnownDown &&
     (visionMode === 'always' || lowConfidence || sparseRecovery || highNoise || multiUncertain);
 
   if (shouldTryVision) {
@@ -2112,13 +2254,16 @@ export async function recognizeWithTesseractPool(
 
     const runner = input.visionOcrRunner ?? defaultBrowserVisionOcrRunner;
     if (visionImageDataUrl) {
-      const vRes = await runner({
-        imageBase64: visionImageDataUrl,
-        mimeType: visionMime,
-        pageNumber: input.pageNumber,
-        reason: fallbackReason,
-        signal: input.signal,
-      });
+      // Reuse the Tier 0 result when Gemini was already asked, to avoid a duplicate paid call.
+      const vRes =
+        prefetchedVision ??
+        (await runner({
+          imageBase64: visionImageDataUrl,
+          mimeType: visionMime,
+          pageNumber: input.pageNumber,
+          reason: fallbackReason,
+          signal: input.signal,
+        }));
 
       if (vRes.ok && vRes.text && vRes.text.trim().length > 0) {
         const cleanedVision = cleanOcrOutputText(vRes.text);
@@ -2145,7 +2290,9 @@ export async function recognizeWithTesseractPool(
         }
       } else if (vRes.providerAvailable && vRes.error) {
         visionFallbackError = vRes.error;
-        warnings.push(`Vision OCR fallback could not improve this page: ${vRes.error}`);
+        if (!tier0VisionError) {
+          warnings.push(`Vision OCR fallback could not improve this page: ${vRes.error}`);
+        }
       } else if (visionMode === 'always' && vRes.error) {
         visionFallbackError = vRes.error;
       }
