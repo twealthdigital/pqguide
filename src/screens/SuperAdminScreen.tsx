@@ -96,7 +96,7 @@ const SECTION_META: Record<
   },
   platform_ai: {
     title: 'Platform AI',
-    subtitle: 'Ask questions about the platform.',
+    subtitle: 'Ask questions about students, schools, courses, uploads and payments.',
   },
   settings: {
     title: 'UI Edits & Content Settings',
@@ -276,7 +276,7 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({
 
       {activeSection === 'payments' && <PaymentsTab store={store} />}
 
-      {activeSection === 'platform_ai' && <SuperAdminAiTab />}
+      {activeSection === 'platform_ai' && <SuperAdminAiTab store={store} />}
 
       {activeSection === 'settings' && (
         <AdminSettingsTab

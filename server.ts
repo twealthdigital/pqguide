@@ -28,7 +28,7 @@ export function createApiApp(deps?: OtpEngineDeps, options?: { aiChatModel?: AiC
   app.use('/api/auth', express.json({ limit: '64kb' }));
   app.use('/api/documents', express.json({ limit: '8mb' }));
   app.use('/api/repo', express.json({ limit: '256kb' }));
-  app.use('/api/ai', express.json({ limit: '96kb' }));
+  app.use('/api/ai', express.json({ limit: '192kb' }));
 
   const otpEngine = deps ? createOtpEngine(deps) : undefined;
   const handlers = otpEngine

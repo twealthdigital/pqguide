@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, SendHorizonal, ShieldAlert } from 'lucide-react';
 import { SurfaceCard, TactileButton } from '../../../components/ui';
+import type { AppStoreState } from '../../../services/archiveRepository';
+import { buildPlatformSnapshot } from './platformSnapshot';
 
 type ChatRole = 'user' | 'assistant';
 interface ChatMessage {
@@ -27,7 +29,11 @@ async function readJson(res: Response): Promise<{ ok?: boolean; error?: string; 
  * Conversational AI. Rendered ONLY inside the Super Admin console. Access is
  * re-confirmed with the backend; the backend is the real enforcement point.
  */
-export const SuperAdminAiTab: React.FC = () => {
+interface SuperAdminAiTabProps {
+  store: AppStoreState;
+}
+
+export const SuperAdminAiTab: React.FC<SuperAdminAiTabProps> = ({ store }) => {
   const [access, setAccess] = useState<AccessState>('checking');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
@@ -73,6 +79,7 @@ export const SuperAdminAiTab: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages: history.map(({ role, content }) => ({ role, content })),
+          context: { snapshot: buildPlatformSnapshot(store) },
         }),
       });
       const data = await readJson(res);
@@ -140,9 +147,12 @@ export const SuperAdminAiTab: React.FC = () => {
         aria-label="Conversation"
       >
         {messages.length === 0 && (
-          <p className="text-sm font-medium text-[#1A1B20]">
-            Ask a question about the platform.
-          </p>
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-[#1A1B20]">Ask a question about the platform.</p>
+            <p className="text-sm text-[#1A1B20]">
+              Answers use the records stored in this browser. Examination scores are not included.
+            </p>
+          </div>
         )}
         {messages.map((m) => (
           <div key={m.id} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>

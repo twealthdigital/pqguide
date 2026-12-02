@@ -213,7 +213,7 @@ describe('Step 4: the interface lives only in the super admin console', () => {
 
   test('SuperAdminScreen renders it only for the platform_ai section', () => {
     const screen = read('screens', 'SuperAdminScreen.tsx');
-    assert.match(screen, /activeSection === 'platform_ai' && <SuperAdminAiTab \/>/);
+    assert.match(screen, /activeSection === .platform_ai. && <SuperAdminAiTab store=\{store\} \/>/);
     assert.match(screen, /canAccessScreen\(currentUser, 'super_admin'\)/);
   });
 
