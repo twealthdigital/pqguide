@@ -251,7 +251,7 @@ describe('Step 4: the interface lives only in the super admin console', () => {
           const text = fs.readFileSync(full, 'utf8');
           const allowed =
             rel.startsWith(path.join('features', 'admin', 'super-admin')) ||
-            ['screens/SuperAdminScreen.tsx', 'components/ui/NavigationShell.tsx', 'core/types.ts'].includes(
+            ['screens/SuperAdminScreen.tsx', 'components/ui/NavigationShell.tsx', 'core/types.ts', 'core/platformKnowledge.ts'].includes(
               rel.split(path.sep).join('/')
             );
           if (!allowed && /platform_ai|SuperAdminAiTab/.test(text)) offenders.push(rel);
@@ -260,5 +260,20 @@ describe('Step 4: the interface lives only in the super admin console', () => {
     };
     walk(SRC);
     assert.deepEqual(offenders, []);
+  });
+
+  test('the platform knowledge module is server-only and never imported by the client app', () => {
+    const importers: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(e.name) && /platformKnowledge/.test(fs.readFileSync(full, 'utf8'))) {
+          importers.push(path.relative(SRC, full));
+        }
+      }
+    };
+    walk(SRC);
+    assert.deepEqual(importers, []);
   });
 });
