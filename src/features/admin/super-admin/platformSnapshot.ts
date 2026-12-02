@@ -1,4 +1,5 @@
 import type { AppStoreState } from '../../../services/archiveRepository';
+import { buildPlatformAnalysis, type PlatformAnalysis } from './platformAnalysis';
 
 /**
  * Deterministic platform snapshot for the Super Admin AI.
@@ -77,6 +78,7 @@ export interface PlatformSnapshot {
   };
   moderation: { restricted: number; suspended: number; banned: number; revoked: number };
   adminActionsLast30Days: Record<string, number>;
+  analysis: PlatformAnalysis;
   unavailable: string[];
 }
 
@@ -300,6 +302,7 @@ export function buildPlatformSnapshot(
     support: { byStatus: supportByStatus, byKind: supportByKind },
     moderation,
     adminActionsLast30Days,
+    analysis: buildPlatformAnalysis(store, now),
     unavailable: [
       'Examination scores, average scores per examination and examination participation per course: exam results are saved only in each student\'s own browser, so they are not available here.',
       'Examinations generated per month: generated examinations are not recorded on the platform.',

@@ -166,6 +166,7 @@ export function buildPlatformKnowledge(): string {
     'Your abilities and limits:',
     '- You are read-only. You cannot change any platform data or perform any operation. When the Super Administrator wants an operation done, name the console section where it is done.',
     '- You can only see current figures that appear in the PLATFORM SNAPSHOT. Anything not in the snapshot is unavailable to you; never guess it.',
+    '- You can explain trends, comparisons and unusual weekly patterns, but only from the calculated analysis in the snapshot. Calculated figures and your own estimates must always be labelled differently, and a prediction is never a recorded result.',
     '- You are for the Super Administrator only. Students and school administrators have no access to you.',
     '- Never describe a feature, screen, rule or relationship that is not written above.',
   ].join('\n');
