@@ -7,6 +7,8 @@ import {
   createGeminiVisionService,
   DEFAULT_GEMINI_VISION_MODEL,
   GeminiVisionError,
+  buildProbePng,
+  inspectImagePayload,
   normalizeGeminiPage,
   scrubSecrets,
   validateLatex,
@@ -358,5 +360,105 @@ describe('Gemini Vision: HTTP/engine integration', () => {
     assert.notEqual(r.ocrEngineUsed, 'gemini_vision');
     assert.ok(r.warnings.some((w) => /Gemini Vision could not read this page/.test(w)));
     assert.match(r.visionFallbackError ?? '', /rejected/);
+  });
+});
+
+describe('Gemini Vision: image input pipeline and HTTP 400 diagnostics', () => {
+  // The previous hard-coded probe PNG: valid header, corrupt IDAT chunk (bad CRC). Gemini answered
+  // "400 INVALID_ARGUMENT Unable to process input image" for it.
+  const OLD_CORRUPT_PROBE =
+    'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP8z8DwnwEJMCKLAQBHMQIGJ8kGDQAAAABJRU5ErkJggg==';
+
+  test('the generated probe image is a real, fully decodable PNG', async () => {
+    const png = buildProbePng();
+    const out = await inspectImagePayload(png.toString('base64'), 'image/png');
+    assert.equal(out.mimeType, 'image/png');
+    assert.equal(out.info.width, 64);
+    assert.equal(out.info.height, 64);
+    const raw = await sharp(png).raw().toBuffer();
+    assert.equal(raw.length, 64 * 64 * 3);
+  });
+
+  test('regression: the old corrupt probe PNG is rejected locally, before any Gemini call', async () => {
+    await assert.rejects(inspectImagePayload(OLD_CORRUPT_PROBE, 'image/png'), (e: unknown) =>
+      (e as GeminiVisionError).code === 'invalid_image' && /corrupt/i.test((e as Error).message));
+  });
+
+  test('data-URI prefix is stripped; wrong declared MIME is corrected from the bytes', async () => {
+    const b64 = (await sharp({ create: { width: 20, height: 20, channels: 3, background: '#fff' } }).jpeg().toBuffer()).toString('base64');
+    const out = await inspectImagePayload(`data:image/png;base64,${b64}`, 'image/png');
+    assert.equal(out.base64, b64);
+    assert.equal(out.mimeType, 'image/jpeg');
+  });
+
+  test('double Base64 and empty payloads are detected', async () => {
+    const once = buildProbePng().toString('base64');
+    const twice = Buffer.from(once).toString('base64');
+    await assert.rejects(inspectImagePayload(twice, 'image/png'), /double Base64/);
+    await assert.rejects(inspectImagePayload('', 'image/png'), /empty/);
+    await assert.rejects(inspectImagePayload('not base64!!', 'image/png'), /Base64/);
+  });
+
+  test('HTTP 400 INVALID_ARGUMENT is classified with safe details and the key is scrubbed', () => {
+    const sdkErr = Object.assign(
+      new Error(JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: `Unable to process input image. key=${KEY}` } })),
+      { status: 400 }
+    );
+    const e = classifyGeminiError(sdkErr, [KEY]);
+    assert.equal(e.code, 'invalid_image');
+    assert.equal(e.httpStatus, 400);
+    assert.equal(e.googleStatus, 'INVALID_ARGUMENT');
+    assert.ok(/Unable to process input image/.test(e.message));
+    assert.ok(!e.message.includes(KEY));
+    const other = classifyGeminiError(Object.assign(new Error('Invalid JSON payload received.'), { status: 400 }), [KEY]);
+    assert.equal(other.code, 'bad_request');
+    assert.equal(classifyGeminiError(Object.assign(new Error('API key not valid'), { status: 400 }), [KEY]).code, 'auth');
+  });
+
+  test('probe sends raw base64 of a valid PNG (no data URI) and is ready only after a real success', async () => {
+    let sent: { mimeType?: string; data?: string } | undefined;
+    const svc = createGeminiVisionService({
+      env: { GEMINI_API_KEY: KEY },
+      clientFactory: () => stubClient((args) => {
+        const parts = (args as { contents: Array<{ parts: Array<{ inlineData?: { mimeType: string; data: string } }> }> }).contents[0].parts;
+        sent = parts.find((p) => p.inlineData)?.inlineData;
+        return { text: 'OK', candidates: [{ finishReason: 'STOP' }] };
+      }),
+    });
+    const h = await svc.probeHealth();
+    assert.equal(h.state, 'ready');
+    assert.equal(sent?.mimeType, 'image/png');
+    assert.ok(sent?.data && !sent.data.startsWith('data:'));
+    const bytes = Buffer.from(sent!.data!, 'base64');
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal((await sharp(bytes).metadata()).width, 64);
+    assert.equal(h.image?.width, 64);
+  });
+
+  test('a Gemini 400 is reported as error with diagnostics, never as ready', async () => {
+    const svc = createGeminiVisionService({
+      env: { GEMINI_API_KEY: KEY },
+      clientFactory: () => stubClient(() => {
+        throw Object.assign(new Error(JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Unable to process input image.' } })), { status: 400 });
+      }),
+    });
+    const h = await svc.probeHealth();
+    assert.equal(h.state, 'error');
+    assert.equal(h.code, 'invalid_image');
+    assert.equal(h.httpStatus, 400);
+    assert.equal(h.googleStatus, 'INVALID_ARGUMENT');
+    assert.equal(h.image?.detectedMime, 'image/png');
+    assert.ok(!JSON.stringify(h).includes(KEY));
+  });
+
+  test('reconstructPage refuses a corrupt page image locally and never calls Gemini', async () => {
+    let called = false;
+    const svc = createGeminiVisionService({
+      env: { GEMINI_API_KEY: KEY },
+      clientFactory: () => stubClient(() => { called = true; return { text: '{}' }; }),
+    });
+    await assert.rejects(svc.reconstructPage({ imageBase64: OLD_CORRUPT_PROBE, mimeType: 'image/png', pageNumber: 1 }), (e: unknown) =>
+      (e as GeminiVisionError).code === 'invalid_image');
+    assert.equal(called, false);
   });
 });

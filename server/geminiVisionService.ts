@@ -10,6 +10,7 @@
  * response body, never logged, and error messages are scrubbed before leaving this module.
  */
 
+import { deflateSync } from 'node:zlib';
 import katex from 'katex';
 import sharp from 'sharp';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -42,16 +43,21 @@ export type GeminiVisionErrorCode =
   | 'invalid_response'
   | 'empty'
   | 'network'
+  | 'invalid_image'
+  | 'bad_request'
   | 'unknown';
 
 export class GeminiVisionError extends Error {
   readonly code: GeminiVisionErrorCode;
   readonly httpStatus?: number;
-  constructor(code: GeminiVisionErrorCode, message: string, httpStatus?: number) {
+  /** Google's own status string (e.g. INVALID_ARGUMENT). Safe to expose. */
+  readonly googleStatus?: string;
+  constructor(code: GeminiVisionErrorCode, message: string, httpStatus?: number, googleStatus?: string) {
     super(message);
     this.name = 'GeminiVisionError';
     this.code = code;
     this.httpStatus = httpStatus;
+    this.googleStatus = googleStatus;
   }
 }
 
@@ -84,6 +90,10 @@ export interface GeminiVisionHealth {
   checkedAt: string;
   code?: GeminiVisionErrorCode;
   error?: string;
+  httpStatus?: number;
+  googleStatus?: string;
+  /** Safe description of the image that was sent (never the image itself, never the key). */
+  image?: ImageInfo;
 }
 
 export interface GeminiPageRequest {
@@ -248,8 +258,32 @@ export function classifyGeminiError(err: unknown, secrets: string[] = []): Gemin
       : typeof anyErr?.code === 'number'
         ? anyErr.code
         : undefined;
-  const raw = scrubSecrets(anyErr?.message ?? 'Gemini request failed.', secrets);
+  // The SDK often puts Google's JSON error body in `message`; pull out the useful, safe parts.
+  let googleStatus: string | undefined;
+  let rawMessage = anyErr?.message ?? 'Gemini request failed.';
+  try {
+    const parsed = JSON.parse(rawMessage) as { error?: { code?: number; status?: string; message?: string } };
+    if (parsed?.error) {
+      googleStatus = typeof parsed.error.status === 'string' ? parsed.error.status : undefined;
+      rawMessage = parsed.error.message ?? rawMessage;
+    }
+  } catch {
+    /* not JSON */
+  }
+  const effectiveStatus = status ?? (googleStatus === 'INVALID_ARGUMENT' ? 400 : undefined);
+  const raw = scrubSecrets(rawMessage, secrets);
   const lower = raw.toLowerCase();
+  if (effectiveStatus === 400 && !lower.includes('api key') && !lower.includes('api_key_invalid')) {
+    const imageProblem = /image|mime|inline|media|decode|corrupt/.test(lower);
+    return new GeminiVisionError(
+      imageProblem ? 'invalid_image' : 'bad_request',
+      imageProblem
+        ? `Gemini rejected the image input (HTTP 400 ${googleStatus ?? 'INVALID_ARGUMENT'}): ${raw}`
+        : `Gemini rejected the request as invalid (HTTP 400 ${googleStatus ?? 'INVALID_ARGUMENT'}): ${raw}`,
+      400,
+      googleStatus ?? 'INVALID_ARGUMENT'
+    );
+  }
   if (anyErr?.name === 'AbortError' || lower.includes('aborted') || lower.includes('timed out') || lower.includes('timeout')) {
     return new GeminiVisionError('timeout', 'Gemini Vision timed out before returning a result.', status);
   }
@@ -600,8 +634,137 @@ function checkFinish(resp: GeminiResponseLike): void {
 /* Service                                                                    */
 /* -------------------------------------------------------------------------- */
 
-const PROBE_PNG_B64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP8z8DwnwEJMCKLAQBHMQIGJ8kGDQAAAABJRU5ErkJggg==';
+/* -------------------------------------------------------------------------- */
+/* Image inspection + known-good probe image                                  */
+/* -------------------------------------------------------------------------- */
+
+export interface ImageInfo {
+  bytes: number;
+  detectedMime: string;
+  declaredMime?: string;
+  width: number;
+  height: number;
+  channels?: number;
+}
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+
+/** Builds a valid 64x64 8-bit RGB PNG (white page, dark bar pattern) with correct chunk CRCs. */
+export function buildProbePng(): Buffer {
+  const w = 64;
+  const h = 64;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // colour type: RGB
+  const rows: Buffer[] = [];
+  for (let y = 0; y < h; y++) {
+    const row = Buffer.alloc(1 + w * 3, 255);
+    row[0] = 0; // filter: none
+    if (y % 8 >= 2 && y % 8 <= 4 && y > 8 && y < 56) {
+      for (let x = 8; x < 56; x++) {
+        const o = 1 + x * 3;
+        row[o] = row[o + 1] = row[o + 2] = 20;
+      }
+    }
+    rows.push(row);
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(Buffer.concat(rows))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const PROBE_PNG_B64 = buildProbePng().toString('base64');
+
+function sniffMime(buf: Buffer): string | null {
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+/**
+ * Strips any data-URI prefix / whitespace, checks the base64 is real, the magic bytes match a
+ * Gemini-supported image type, and that the pixels actually DECODE (header-only metadata is not
+ * enough: a corrupt IDAT still reports a width and height). Returns the clean base64 + detected MIME.
+ */
+export async function inspectImagePayload(
+  imageBase64: string,
+  declaredMime?: string
+): Promise<{ base64: string; mimeType: string; info: ImageInfo }> {
+  let b64 = (imageBase64 || '').trim();
+  let mime = declaredMime?.trim().toLowerCase();
+  const uri = b64.match(/^data:([^;,]+)?;base64,/i);
+  if (uri) {
+    mime = mime || uri[1]?.toLowerCase();
+    b64 = b64.slice(uri[0].length);
+  }
+  b64 = b64.replace(/\s+/g, '');
+  if (!b64) throw new GeminiVisionError('invalid_image', 'Image payload is empty.');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+    throw new GeminiVisionError('invalid_image', 'Image payload is not valid Base64 (unexpected characters).');
+  }
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length === 0) throw new GeminiVisionError('invalid_image', 'Image payload decoded to zero bytes.');
+  const detected = sniffMime(buf);
+  if (!detected) {
+    // Typical sign of double Base64 encoding: decoded bytes are themselves Base64 text.
+    const looksDoubleEncoded = /^[A-Za-z0-9+/=\s]+$/.test(buf.toString('latin1', 0, Math.min(64, buf.length))) && buf.length > 16;
+    throw new GeminiVisionError(
+      'invalid_image',
+      looksDoubleEncoded
+        ? 'Image payload appears to be double Base64-encoded.'
+        : 'Image payload is not a supported PNG, JPEG or WebP file (magic bytes unrecognised).'
+    );
+  }
+  let width = 0;
+  let height = 0;
+  let channels: number | undefined;
+  try {
+    const { info } = await sharp(buf, { failOn: 'error' }).raw().toBuffer({ resolveWithObject: true });
+    width = info.width;
+    height = info.height;
+    channels = info.channels;
+  } catch (err) {
+    throw new GeminiVisionError(
+      'invalid_image',
+      `Image bytes are corrupted and cannot be decoded as ${detected} (${scrubSecrets((err as Error).message).split('\n')[0]}).`
+    );
+  }
+  if (!width || !height) throw new GeminiVisionError('invalid_image', 'Image has zero width or height.');
+  return {
+    base64: b64,
+    mimeType: detected, // trust the bytes, not the caller's label
+    info: { bytes: buf.length, detectedMime: detected, declaredMime: mime, width, height, channels },
+  };
+}
 
 export function createGeminiVisionService(deps?: GeminiVisionServiceDeps) {
   const env = deps?.env ?? process.env;
@@ -711,8 +874,13 @@ export function createGeminiVisionService(deps?: GeminiVisionServiceDeps) {
   async function reconstructPage(req: GeminiPageRequest): Promise<GeminiPageResult> {
     const { key } = preflight();
     const started = now();
-    const buf = Buffer.from(req.imageBase64, 'base64');
-    const { width, height } = await imageSize(buf);
+    // Validate + normalise the input BEFORE spending a Gemini call: strips any data-URI prefix,
+    // rejects double-encoded/corrupt bytes, and sends the MIME type the bytes really have.
+    const isPdf = req.mimeType.toLowerCase().includes('pdf');
+    const img = isPdf ? null : await inspectImagePayload(req.imageBase64, req.mimeType);
+    const imageData = img ? img.base64 : req.imageBase64.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+    const imageMime = img ? img.mimeType : 'application/pdf';
+    const { width, height } = img ? img.info : { width: 1000, height: 1000 };
     const ai = clientFactory(key);
     const prompt = buildPrompt(req);
 
@@ -723,7 +891,7 @@ export function createGeminiVisionService(deps?: GeminiVisionServiceDeps) {
           contents: [
             {
               role: 'user',
-              parts: [{ text: prompt }, { inlineData: { mimeType: req.mimeType, data: req.imageBase64 } }],
+              parts: [{ text: prompt }, { inlineData: { mimeType: imageMime, data: imageData } }],
             },
           ],
           config: {
@@ -799,7 +967,11 @@ export function createGeminiVisionService(deps?: GeminiVisionServiceDeps) {
 
     inflightProbe = (async (): Promise<GeminiVisionHealth> => {
       const ai = clientFactory(key);
+      let probeImage: ImageInfo | undefined;
       try {
+        // The probe image must itself be valid, otherwise a 400 would blame Gemini for our bug.
+        const probe = await inspectImagePayload(PROBE_PNG_B64, 'image/png');
+        probeImage = probe.info;
         const { model, tried } = await withModelFallback(async (m) => {
           // Cheap metadata check first (catches typos like a non-existent model id), if supported.
           if (typeof ai.models.get === 'function') {
@@ -830,7 +1002,7 @@ export function createGeminiVisionService(deps?: GeminiVisionServiceDeps) {
           }
           return m;
         });
-        return { state: 'ready', provider: 'gemini', model, modelsTried: tried, checkedAt: checkedAtIso() };
+        return { state: 'ready', provider: 'gemini', model, modelsTried: tried, checkedAt: checkedAtIso(), image: probeImage };
       } catch (err) {
         const e = err instanceof GeminiVisionError ? err : classifyGeminiError(err, [key]);
         return {
@@ -840,6 +1012,9 @@ export function createGeminiVisionService(deps?: GeminiVisionServiceDeps) {
           checkedAt: checkedAtIso(),
           code: e.code,
           error: e.message,
+          httpStatus: e.httpStatus,
+          googleStatus: e.googleStatus,
+          image: probeImage,
         };
       }
     })();

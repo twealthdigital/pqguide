@@ -521,6 +521,14 @@ export function createDocumentHttpHandlers(
       if (health.state !== 'ready') {
         caps.vision.errorCode = health.code;
         caps.vision.error = health.error;
+        caps.vision.diagnostics = {
+          httpStatus: health.httpStatus,
+          googleStatus: health.googleStatus,
+          modelsTried: health.modelsTried,
+          probeImage: health.image
+            ? { bytes: health.image.bytes, mime: health.image.detectedMime, width: health.image.width, height: health.image.height }
+            : undefined,
+        };
         caps.handwriting.available = caps.handwriting.mode === 'trocr_service';
         if (caps.handwriting.mode === 'vision_htr') caps.handwriting.mode = 'detector_only';
         caps.languages.notes.push(

@@ -153,6 +153,13 @@ export interface OcrCapabilitiesSnapshot {
     model?: string;
     errorCode?: string;
     error?: string;
+    /** Safe diagnostics for a failed verification (HTTP status, Google status, probe image facts). Never contains the key. */
+    diagnostics?: {
+      httpStatus?: number;
+      googleStatus?: string;
+      modelsTried?: string[];
+      probeImage?: { bytes: number; mime: string; width: number; height: number };
+    };
   };
   handwriting: {
     available: boolean;
