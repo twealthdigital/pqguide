@@ -100,6 +100,8 @@ export interface OcrExecutionInput {
   language?: string;
   /** Hint that page has dense 2-col/equation/table academic structure. */
   denseLayoutExpected?: boolean;
+  /** Optional precomputed image preprocessing result to avoid running preprocessing twice. */
+  preprocessed?: PreprocessedImageResult;
 }
 
 export interface OcrWordBox {
@@ -1484,17 +1486,29 @@ export async function recognizeWithTesseractPool(
     throw new Error('No image buffer or data URL provided to OCR engine.');
   }
 
-  let basePrep: PreprocessedImageResult | undefined;
+  let basePrep: PreprocessedImageResult | undefined = input.preprocessed;
   let primarySource: Buffer | string;
 
-  if (!input.skipPreprocessing) {
+  if (basePrep) {
+    primarySource = !basePrep.isPageSpaceOnly
+      ? toWorkerSource(basePrep)
+      : input.bytes && typeof Buffer !== 'undefined'
+        ? Buffer.from(input.bytes)
+        : input.imageDataUrl!;
+  } else if (!input.skipPreprocessing) {
     try {
+      const mayUseVision = (input.visionFallback ?? 'auto') !== 'off' && input.engineMode !== 'tesseract';
       basePrep = await preprocessImageForOcr({
         bytes: input.bytes,
         imageDataUrl: input.imageDataUrl,
         mimeType: input.mimeType,
+        fastPageSpaceOnly: mayUseVision,
       });
-      primarySource = toWorkerSource(basePrep);
+      primarySource = !basePrep.isPageSpaceOnly
+        ? toWorkerSource(basePrep)
+        : input.bytes && typeof Buffer !== 'undefined'
+          ? Buffer.from(input.bytes)
+          : input.imageDataUrl!;
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') throw err;
       primarySource =
@@ -1673,7 +1687,9 @@ export async function recognizeWithTesseractPool(
     const structuredVisionReady = input.visionOcrRunner
       ? visionPolicy === 'always'
       : Boolean(capabilities?.vision?.available && capabilities.vision.structured);
+    const tier0UsedPageSpace = Boolean(basePrep?.originalPreviewDataUrl);
     const tier0Image =
+      basePrep?.originalPreviewDataUrl ??
       basePrep?.ocrDataUrl ??
       input.imageDataUrl ??
       (input.bytes ? uint8ToBase64DataUrl(input.bytes, input.mimeType || 'image/png') : '');
@@ -1712,6 +1728,8 @@ export async function recognizeWithTesseractPool(
       const vPage = prefetchedVision.page;
       if (prefetchedVision.ok && vPage && vPage.text.trim().length > 0) {
         const tx = basePrep?.ocrToPageTransform;
+        // When tier0Image was basePrep.originalPreviewDataUrl, Gemini's pixel boxes are already in canonical page space.
+        const visionTx = tier0UsedPageSpace ? undefined : tx;
         const cleaned = cleanOcrOutputText(vPage.text);
         const reported = typeof vPage.confidence === 'number' ? vPage.confidence : 60;
         const conf = Math.max(0, Math.min(VISION_CONFIDENCE_CEILING, reported));
@@ -1738,22 +1756,22 @@ export async function recognizeWithTesseractPool(
           passesRun: 1,
           ocrEngineUsed: 'gemini_vision',
           visionFallbackUsed: false,
-          uncertainSpans: mapUncertainSpans(uncertain, tx),
+          uncertainSpans: mapUncertainSpans(uncertain, visionTx),
           wordBoxes: [],
           lineBoxes: [],
           coordinateGranularity: vPage.blocks.some((b) => b.bbox) ? 'block' : 'none',
           perspectiveCorrected: basePrep?.perspectiveCorrected,
-          suryaBlocks: mapSuryaBlocksToPage(vPage.blocks, tx),
-          suryaEquations: tx
+          suryaBlocks: mapSuryaBlocksToPage(vPage.blocks, visionTx),
+          suryaEquations: visionTx
             ? vPage.equations?.map((f) => ({
                 ...f,
-                bbox: f.bbox ? mapOcrBoxToPageSpace(f.bbox, tx) : undefined,
+                bbox: f.bbox ? mapOcrBoxToPageSpace(f.bbox, visionTx) : undefined,
               }))
             : vPage.equations,
-          suryaTables: tx
+          suryaTables: visionTx
             ? vPage.tables?.map((t) => ({
                 ...t,
-                bbox: t.bbox ? mapOcrBoxToPageSpace(t.bbox, tx) : undefined,
+                bbox: t.bbox ? mapOcrBoxToPageSpace(t.bbox, visionTx) : undefined,
               }))
             : vPage.tables,
           engineRoutingReason: 'Gemini Vision structured reconstruction (primary).',
@@ -1768,6 +1786,20 @@ export async function recognizeWithTesseractPool(
           );
         }
       }
+    }
+  }
+
+  // Upgrade lightweight page-space prep into full upscaled/thresholded OCR prep before local Surya/Tesseract runs.
+  if (!input.skipPreprocessing && basePrep?.isPageSpaceOnly && (input.bytes || input.imageDataUrl)) {
+    try {
+      basePrep = await preprocessImageForOcr({
+        bytes: input.bytes,
+        imageDataUrl: input.imageDataUrl,
+        mimeType: input.mimeType,
+      });
+      primarySource = toWorkerSource(basePrep);
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') throw err;
     }
   }
 
@@ -2243,6 +2275,7 @@ export async function recognizeWithTesseractPool(
               : `low_confidence_${best.confidence}`;
 
     const visionImageDataUrl =
+      basePrep?.originalPreviewDataUrl ??
       basePrep?.ocrDataUrl ??
       input.imageDataUrl ??
       (input.bytes ? uint8ToBase64DataUrl(input.bytes, input.mimeType || 'image/png') : '');

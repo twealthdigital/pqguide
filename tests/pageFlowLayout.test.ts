@@ -78,4 +78,28 @@ describe('page flow layout (no colliding text)', () => {
     assert.equal(plan.twoColumn, false);
     assert.deepEqual(flatten(plan.bands[0].rows), blocks.map(b => b.id));
   });
+
+  test('preserves rule blocks, synthesizes standalone horizontal rules, and marks vertical dividers on 2-col bands', () => {
+    const heading = block({ kind: 'heading', text: 'SECTION A', alignment: 'center', bbox: { x: 350, y: 40, width: 300, height: 28 } });
+    const ruleBlk = block({ kind: 'rule', underline: true, bbox: { x: 50, y: 80, width: 900, height: 8 } });
+    const left1 = block({ kind: 'question', columnCount: 2, columnIndex: 0, text: '1. Left col Q1', bbox: { x: 50, y: 120, width: 420, height: 40 } });
+    const left2 = block({ kind: 'question', columnCount: 2, columnIndex: 0, text: '2. Left col Q2', bbox: { x: 50, y: 170, width: 420, height: 40 } });
+    const right1 = block({ kind: 'question', columnCount: 2, columnIndex: 1, text: '3. Right col Q3', bbox: { x: 530, y: 120, width: 420, height: 40 } });
+    const right2 = block({ kind: 'question', columnCount: 2, columnIndex: 1, text: '4. Right col Q4', bbox: { x: 530, y: 170, width: 420, height: 40 } });
+    const p = page([heading, ruleBlk, left1, left2, right1, right2]);
+    p.shapes = [
+      { id: 'u1', kind: 'hline', bbox: { x: 350, y: 70, width: 300, height: 2 } }, // heading underline -> skip
+      { id: 'h2', kind: 'hline', bbox: { x: 50, y: 240, width: 900, height: 2 } }, // standalone rule -> keep
+      { id: 'v1', kind: 'vline', bbox: { x: 499, y: 110, width: 2, height: 120 } }, // mid-gutter vertical divider
+    ] as never;
+
+    const plan = planPageFlow(p);
+    assert.equal(plan.twoColumn, true);
+    const colBand = plan.bands.find((b) => b.kind === 'columns');
+    assert.equal(colBand?.hasVerticalDivider, true);
+    const allIds = plan.bands.flatMap((b) => (b.kind === 'full' ? flatten(b.rows) : [...flatten(b.left), ...flatten(b.right)]));
+    assert.ok(allIds.includes(ruleBlk.id));
+    assert.ok(allIds.includes('flow-h2'));
+    assert.ok(!allIds.includes('flow-u1'));
+  });
 });

@@ -1758,14 +1758,37 @@ export function enrichSuryaBlocksWithExtractedAssets(params: {
   // Merge missing cropped diagrams/logos that aren't already represented by a Surya diagram block
   const inlineDiagrams = diagrams.filter(isInlineFigure);
   for (const diag of inlineDiagrams) {
-    const alreadyCovered = out.some(
+    const existingBlock = out.find(
       (b) =>
         (b.kind === 'diagram' || b.kind === 'logo') &&
         b.bbox &&
         diag.bbox &&
         bboxOverlapRatio(b.bbox, diag.bbox) >= 0.35
     );
-    if (alreadyCovered) continue;
+    if (existingBlock) {
+      const hasCrop = Boolean(
+        existingBlock.diagram?.dataUrl ||
+          existingBlock.diagram?.originalCropDataUrl ||
+          existingBlock.originalCropDataUrl
+      );
+      const diagCrop = diag.originalCropDataUrl ?? diag.dataUrl;
+      if (!hasCrop && diagCrop) {
+        existingBlock.originalCropDataUrl = diagCrop;
+        existingBlock.cropBbox = existingBlock.cropBbox ?? diag.bbox ?? existingBlock.bbox;
+        existingBlock.fidelityStatus = 'exact';
+        existingBlock.diagram = {
+          ...(existingBlock.diagram ?? diag),
+          dataUrl: diag.dataUrl ?? diagCrop,
+          originalCropDataUrl: diagCrop,
+          storageRef: existingBlock.diagram?.storageRef ?? diag.storageRef,
+          mimeType: existingBlock.diagram?.mimeType ?? diag.mimeType ?? 'image/png',
+          vectorScene: existingBlock.diagram?.vectorScene ?? diag.vectorScene,
+          width: existingBlock.diagram?.width ?? diag.width,
+          height: existingBlock.diagram?.height ?? diag.height,
+        };
+      }
+      continue;
+    }
 
     // Replace text-only caption block if Surya rendered the diagram as caption text only
     const overlappingPlaceholderIdx = out.findIndex(

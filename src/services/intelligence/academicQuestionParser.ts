@@ -301,6 +301,59 @@ export function parseAcademicExamStructure(params: {
         continue;
       }
 
+      // Combined question + subquestion prefix: e.g. "1(a) State..." or "1(c)(i) Calculate..."
+      const combinedQSubMatch = trimmed.match(
+        /^(?:Q(?:uestion)?\s*#?\s*)?(\d{1,3})\s*(?:\.)?\s*((?:\([a-h]\))(?:\s*\((?:i{1,3}|iv|v|vi{0,3})\))?)(?:\s*[.):\-–]?\s*|\s+)(.*)$/i
+      );
+      if (combinedQSubMatch) {
+        const normNum = normalizeQuestionNum(combinedQSubMatch[1]);
+        const subLabel = combinedQSubMatch[2].replace(/\s+/g, '').toLowerCase();
+        const subRest = (combinedQSubMatch[3] || '').trim();
+        const marks = extractMarksBadge(subRest);
+        const cleanSub = sanitizeSingleLine(
+          subRest.replace(/[[(]\d{1,3}\s*marks?[\])]/gi, '').trim(),
+          500
+        );
+        if (!activeQuestion || activeQuestion.questionNumber !== normNum) {
+          const qObj: ParsedExamQuestion = {
+            id: `pq-${pageNo}-${normNum}-${questions.length + 1}`,
+            questionNumber: normNum,
+            rawLabel: `${normNum}.`,
+            section: activeSection,
+            stem: '',
+            options: [],
+            subquestions: [],
+            formulaIds: [],
+            tableIds: [],
+            diagramIds: [],
+            pageNumbers: [pageNo],
+            isContinuedAcrossPages: false,
+            isIncomplete: false,
+            incompleteReasons: [],
+            isUncertain: /\[uncertain:/i.test(trimmed),
+          };
+          pushQuestion(qObj);
+          activeQuestion = qObj;
+        } else if (!activeQuestion.pageNumbers.includes(pageNo)) {
+          activeQuestion.pageNumbers.push(pageNo);
+          activeQuestion.isContinuedAcrossPages = true;
+        }
+        const subObj: ParsedSubquestion = {
+          id: `${activeQuestion.id}-sub-${activeQuestion.subquestions.length + 1}`,
+          label: subLabel,
+          parentQuestionNumber: activeQuestion.questionNumber,
+          text: cleanSub,
+          marks,
+          options: [],
+          pageNumber: pageNo,
+        };
+        activeQuestion.subquestions.push(subObj);
+        activeSubquestion = subObj;
+        crossedPageBoundary = false;
+        attachAssetsForPage(activeQuestion, pg, lIdx, lines.length);
+        continue;
+      }
+
       // Main question matcher:
       // 1. Define ... | Q1. ... | Q1: ... | Question 1: ... | Question One: ...
       const mainQMatch = trimmed.match(

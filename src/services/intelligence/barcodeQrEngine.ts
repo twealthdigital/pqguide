@@ -29,6 +29,8 @@ export interface BarcodeQrScanInput {
   width: number;
   height: number;
   pageNumber: number;
+  /** Skip expensive 4-rotation ZXing scan unless unreadable 1D bar-cluster stripes are detected. */
+  fastMode?: boolean;
 }
 
 export function isSafeBarcodePayload(payload: string): boolean {
@@ -384,52 +386,59 @@ export function scanBarcodesAndQrFromBuffer(
   }
 
   // Pass 2: Multi-format ZXing across 0°, 90°, 180°, 270° with iterative region masking for multi-code pages
-  const rotations: Array<{ turns: 0 | 1 | 2 | 3; deg: number }> = [
-    { turns: 0, deg: 0 },
-    { turns: 1, deg: 90 },
-    { turns: 2, deg: 180 },
-    { turns: 3, deg: 270 },
-  ];
+  const damagedPreCheck = input.fastMode
+    ? detectUnreadableBarcodeRegions(workingGray, width, height)
+    : null;
+  const runZxingPass = !input.fastMode || (damagedPreCheck !== null && damagedPreCheck.length > 0);
 
-  for (const rot of rotations) {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const rotated = rotateGrayClockwise(workingGray, width, height, rot.turns);
-      const decoded = decodeZxingSingle(
-        reader,
-        rotated.gray,
-        rotated.width,
-        rotated.height
-      );
-      if (!decoded) break;
+  if (runZxingPass) {
+    const rotations: Array<{ turns: 0 | 1 | 2 | 3; deg: number }> = [
+      { turns: 0, deg: 0 },
+      { turns: 1, deg: 90 },
+      { turns: 2, deg: 180 },
+      { turns: 3, deg: 270 },
+    ];
 
-      const payload = decoded.getText().trim();
-      const fmt = formatName(decoded.getBarcodeFormat());
-      const rotBbox = resultToBbox(decoded, rotated.width, rotated.height);
-      const origBbox = rotBbox
-        ? mapRotatedBboxBack(rotBbox, width, height, rot.turns)
-        : undefined;
+    for (const rot of rotations) {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const rotated = rotateGrayClockwise(workingGray, width, height, rot.turns);
+        const decoded = decodeZxingSingle(
+          reader,
+          rotated.gray,
+          rotated.width,
+          rotated.height
+        );
+        if (!decoded) break;
 
-      const key = `${fmt}:${payload}`;
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        const safe = isSafeBarcodePayload(payload);
-        results.push({
-          pageNumber,
-          payload,
-          isSafeUrl: safe,
-          format: fmt,
-          bbox: origBbox,
-          rotationDeg: rot.deg,
-          warning: safe
-            ? undefined
-            : `Decoded ${fmt} payload points to a blocked/unsafe URL scheme (neutralized).`,
-        });
-      }
+        const payload = decoded.getText().trim();
+        const fmt = formatName(decoded.getBarcodeFormat());
+        const rotBbox = resultToBbox(decoded, rotated.width, rotated.height);
+        const origBbox = rotBbox
+          ? mapRotatedBboxBack(rotBbox, width, height, rot.turns)
+          : undefined;
 
-      if (origBbox) {
-        eraseBboxWhite(workingGray, width, height, origBbox);
-      } else {
-        break;
+        const key = `${fmt}:${payload}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          const safe = isSafeBarcodePayload(payload);
+          results.push({
+            pageNumber,
+            payload,
+            isSafeUrl: safe,
+            format: fmt,
+            bbox: origBbox,
+            rotationDeg: rot.deg,
+            warning: safe
+              ? undefined
+              : `Decoded ${fmt} payload points to a blocked/unsafe URL scheme (neutralized).`,
+          });
+        }
+
+        if (origBbox) {
+          eraseBboxWhite(workingGray, width, height, origBbox);
+        } else {
+          break;
+        }
       }
     }
   }

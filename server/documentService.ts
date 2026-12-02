@@ -111,6 +111,11 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
 
   const gemini: GeminiVisionService = createGeminiVisionService({ env, now, clientFactory: deps?.geminiClientFactory });
 
+  // Bounded in-memory LRU cache of Vision OCR page results keyed by image SHA-256 + structured/languages
+  const VISION_CACHE_MAX = 64;
+  const VISION_CACHE_TTL_MS = 30 * 60_000;
+  const visionCache = new Map<string, { at: number; body: ServerVisionOcrResult['body'] }>();
+
   const upstashUrl = env.UPSTASH_REDIS_REST_URL?.trim();
   const upstashToken = env.UPSTASH_REDIS_REST_TOKEN?.trim();
   const hasRedis = Boolean(upstashUrl && upstashToken);
@@ -631,6 +636,17 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
     const languages = Array.isArray(rec.languages)
       ? rec.languages.filter((l): l is string => typeof l === 'string').slice(0, 4)
       : undefined;
+    const bypassCache = rec.bypassCache === true;
+    const imageHash = crypto.createHash('sha256').update(buf).digest('hex');
+    const cacheKey = `${imageHash}:${wantStructured ? '1' : '0'}:${pageNumber}:${reason}:${regionHint}:${(languages ?? []).join(',')}`;
+    if (!bypassCache) {
+      const hit = visionCache.get(cacheKey);
+      if (hit && now() - hit.at < VISION_CACHE_TTL_MS) {
+        visionCache.delete(cacheKey);
+        visionCache.set(cacheKey, hit);
+        return { status: 200, body: hit.body };
+      }
+    }
     try {
       const result = await gemini.reconstructPage({
         imageBase64: cleanB64,
@@ -640,18 +656,26 @@ export function createDocumentEngine(deps?: DocumentServiceDeps) {
         regionHint,
         languages,
       });
+      const okBody: ServerVisionOcrResult['body'] = {
+        ok: true,
+        providerAvailable: true,
+        provider: 'gemini',
+        modelUsed: result.modelUsed,
+        text: result.page.text,
+        confidenceEstimate: result.page.confidence,
+        uncertainSpans: result.page.uncertainSpans,
+        page: wantStructured ? result.page : undefined,
+      };
+      if (!bypassCache) {
+        visionCache.set(cacheKey, { at: now(), body: okBody });
+        if (visionCache.size > VISION_CACHE_MAX) {
+          const oldest = visionCache.keys().next().value;
+          if (oldest) visionCache.delete(oldest);
+        }
+      }
       return {
         status: 200,
-        body: {
-          ok: true,
-          providerAvailable: true,
-          provider: 'gemini',
-          modelUsed: result.modelUsed,
-          text: result.page.text,
-          confidenceEstimate: result.page.confidence,
-          uncertainSpans: result.page.uncertainSpans,
-          page: wantStructured ? result.page : undefined,
-        },
+        body: okBody,
       };
     } catch (err) {
       const e = err instanceof GeminiVisionError ? err : classifyGeminiError(err, [geminiKey]);

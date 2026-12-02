@@ -552,6 +552,36 @@ describe('Surya OCR bridge, routing, repairs, Nigerian languages & Academic Ques
     });
     const chkExam = validation.deterministicChecks.find((c) => c.id === 'chk-exam-consistency');
     assert.ok(chkExam && !chkExam.passed && chkExam.severity === 'warning');
+
+    // Verify combined "1(a) ... / 1(b) ..." prefixes group under a single Question 1 without duplicates
+    const combinedReport = parseAcademicExamStructure({
+      fileName: 'combined_subq.png',
+      pages: [
+        {
+          pageNumber: 1,
+          text: [
+            'SECTION B',
+            '1(a) Define specific heat capacity. [2 marks]',
+            '1(b) Calculate the heat required to raise 2 kg of water by 10 K. [4 marks]',
+            '1(c)(i) State one assumption made.',
+          ].join('\n'),
+          wordCount: 30,
+          ocrApplied: true,
+          ocrConfidence: 90,
+          diagrams: [],
+          tables: [],
+          formulas: [],
+          warnings: [],
+        },
+      ],
+    });
+    assert.equal(combinedReport.totalDetectedQuestions, 1);
+    assert.equal(combinedReport.questions[0]?.questionNumber, '1');
+    assert.equal(combinedReport.questions[0]?.subquestions.length, 3);
+    assert.deepEqual(
+      combinedReport.questions[0]?.subquestions.map((s) => s.label),
+      ['(a)', '(b)', '(c)(i)']
+    );
   });
 });
 

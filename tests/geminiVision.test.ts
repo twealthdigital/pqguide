@@ -157,6 +157,38 @@ describe('Gemini Vision: normalization into PQGuide types', () => {
     assert.throws(() => normalizeGeminiPage({ nope: true }, { pageNumber: 1, width: 10, height: 10 }), (e: unknown) => e instanceof GeminiVisionError && e.code === 'invalid_response');
     assert.throws(() => normalizeGeminiPage({ overallConfidence: 50, blocks: [] }, { pageNumber: 1, width: 10, height: 10 }), (e: unknown) => e instanceof GeminiVisionError && e.code === 'empty');
   });
+
+  test('normalizes rule blocks, merged table metadata, and integer question labels', () => {
+    const rich = normalizeGeminiPage(
+      {
+        overallConfidence: 92,
+        blocks: [
+          { kind: 'rule', underline: true, box: [80, 50, 90, 950] },
+          { kind: 'question', label: '1', text: 'Define force.', fontSizePt: 11, box: [100, 60, 140, 500] },
+          {
+            kind: 'table',
+            tableHasHeaderRow: false,
+            tableHeaders: ['Metric', 'Q1', 'Q2'],
+            tableRows: [['Total', '10', '20']],
+            tableColumnAlignments: ['left', 'center', 'right'],
+            tableMergedCells: [{ row: 0, col: 1, rowSpan: 1, colSpan: 2, value: 'Scores' }],
+            tableBordered: true,
+            box: [200, 60, 340, 800],
+          },
+        ],
+      },
+      { pageNumber: 1, width: 1000, height: 1000 }
+    );
+    assert.equal(rich.blocks[0].kind, 'rule');
+    assert.equal(rich.blocks[0].underline, true);
+    assert.equal(rich.blocks[1].fontSizeEstimate, 18.5);
+    assert.match(rich.text, /^1\. Define force\./m);
+    assert.equal(rich.tables[0].columnHeaderCount, 0);
+    assert.deepEqual(rich.tables[0].columnAlignments, ['left', 'center', 'right']);
+    assert.equal(rich.tables[0].mergedCells?.length, 1);
+    assert.equal(rich.tables[0].mergedCells?.[0].colSpan, 2);
+    assert.equal(rich.tables[0].mergedCells?.[0].value, 'Scores');
+  });
 });
 
 describe('Gemini Vision: service behaviour', () => {
@@ -203,6 +235,22 @@ describe('Gemini Vision: service behaviour', () => {
     assert.deepEqual(calls.slice(0, 2), ['gemini-4-hydrogen', 'gemini-3.5-flash']);
     assert.equal(r.modelUsed, 'gemini-3.5-flash');
     assert.ok(r.page.warnings[0].includes('gemini-4-hydrogen'));
+  });
+
+  test('falls through to backup model on transient 503 unavailable overload', async () => {
+    const calls: string[] = [];
+    const svc = createGeminiVisionService({
+      env: { GEMINI_API_KEY: KEY },
+      clientFactory: () => stubClient((args) => {
+        calls.push(String(args.model));
+        if (calls.length === 1) throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
+        return okResponse(SAMPLE_PAGE);
+      }),
+    });
+    const r = await svc.reconstructPage({ imageBase64: await pngB64(), mimeType: 'image/png', pageNumber: 1 });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0], DEFAULT_GEMINI_VISION_MODEL);
+    assert.ok(r.page.warnings.some((w) => /failed/i.test(w)));
   });
 
   test('auth errors are surfaced, not masked by a model swap, and never leak the key', async () => {
@@ -294,6 +342,23 @@ describe('Gemini Vision: HTTP/engine integration', () => {
     const flat = await engine.performVisionOcr({ body: { imageBase64: `data:image/png;base64,${b64}`, mimeType: 'image/png' } });
     assert.equal(flat.body.ok, true);
     assert.equal(flat.body.page, undefined);
+  });
+
+  test('performVisionOcr caches identical image payloads by SHA-256 and respects bypassCache', async () => {
+    let modelCalls = 0;
+    const engine = createDocumentEngine({
+      env: { GEMINI_API_KEY: KEY },
+      geminiClientFactory: () => stubClient(() => { modelCalls += 1; return okResponse(SAMPLE_PAGE); }),
+    });
+    const b64 = await pngB64(500, 700);
+    const req = { imageBase64: `data:image/png;base64,${b64}`, mimeType: 'image/png', pageNumber: 1, structured: true };
+    const r1 = await engine.performVisionOcr({ body: req });
+    const r2 = await engine.performVisionOcr({ body: req });
+    const r3 = await engine.performVisionOcr({ body: { ...req, bypassCache: true } });
+    assert.equal(r1.body.ok, true);
+    assert.equal(r2.body.ok, true);
+    assert.equal(r3.body.ok, true);
+    assert.equal(modelCalls, 2);
   });
 
   test('vision-ocr reports Gemini failures honestly (ok:false + code), never a fake success', async () => {

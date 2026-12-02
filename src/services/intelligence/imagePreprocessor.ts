@@ -97,6 +97,10 @@ export interface PreprocessedImageResult {
   qrMatches: string[];
   perspectiveCorrected?: boolean;
   quadCorners?: [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
+  /** True when only canonical page-space output was computed (fast Gemini Vision path). */
+  isPageSpaceOnly?: boolean;
+  /** Grayscale buffer aligned to pageSpaceWidth x pageSpaceHeight (<=1800px). */
+  pageSpaceGray?: Uint8Array;
 }
 
 interface RawGrayBuffer {
@@ -2748,6 +2752,7 @@ export async function preprocessImageForOcr(input: {
   mimeType?: string;
   strategyOverride?: PreprocessingStrategy;
   quarterTurns?: 0 | 1 | 2 | 3;
+  fastPageSpaceOnly?: boolean;
 }): Promise<PreprocessedImageResult> {
   const sourceDecoded = input.bytes
     ? { bytes: input.bytes, mimeType: input.mimeType || 'image/png' }
@@ -2944,6 +2949,58 @@ export async function preprocessImageForOcr(input: {
     }
   }
 
+  const pageSpaceGray =
+    pageSpaceRgba && pageSpaceRgba.length === pageSpaceWidth * pageSpaceHeight * 4
+      ? rgbaToGrayscale(pageSpaceRgba, pageSpaceWidth, pageSpaceHeight)
+      : undefined;
+
+  if (input.fastPageSpaceOnly && pageSpaceDataUrl) {
+    const strategy = selectPreprocessingStrategy(qualityMetrics, input.strategyOverride);
+    const totalRotationDeg = Math.round((orientationAppliedDeg + deskewAppliedDeg) * 100) / 100;
+    const fastSteps = [...appliedSteps, 'page_space_fast'];
+    return {
+      ocrDataUrl: pageSpaceDataUrl,
+      previewDataUrl: '',
+      originalPreviewDataUrl: pageSpaceDataUrl,
+      rawRgba,
+      pageSpaceRgba,
+      pageSpaceGray,
+      pageSpaceWidth,
+      pageSpaceHeight,
+      pageSpaceMimeType,
+      rectifiedWidth,
+      rectifiedHeight,
+      orientationAppliedDeg,
+      deskewAngleDeg: deskewAppliedDeg,
+      totalRotationDeg,
+      ocrToPageTransform: {
+        ocrWidth: pageSpaceWidth,
+        ocrHeight: pageSpaceHeight,
+        pageWidth: pageSpaceWidth,
+        pageHeight: pageSpaceHeight,
+        rectifiedWidth,
+        rectifiedHeight,
+        ocrRotationDeg: deskewAppliedDeg,
+        pageRotationDeg: deskewAppliedDeg,
+        cropOffsetX: 0,
+        cropOffsetY: 0,
+      },
+      rawGray: rawGrayCopy,
+      width: pageSpaceWidth,
+      height: pageSpaceHeight,
+      originalWidth,
+      originalHeight,
+      strategy,
+      appliedSteps: fastSteps,
+      qualityMetrics,
+      isLikelyBlank: qualityMetrics.isLikelyBlank,
+      qrMatches,
+      perspectiveCorrected,
+      quadCorners,
+      isPageSpaceOnly: true,
+    };
+  }
+
   // 3. Adaptive resolution scaling for OCR BEFORE sub-pixel rotation so thin strokes are never blurred first
   const maxAllowedWidth = 2600;
   const maxAllowedHeight = 3500;
@@ -3127,6 +3184,7 @@ export async function preprocessImageForOcr(input: {
     rawRgba,
     orientedRgba,
     pageSpaceRgba,
+    pageSpaceGray,
     pageSpaceWidth,
     pageSpaceHeight,
     pageSpaceMimeType,

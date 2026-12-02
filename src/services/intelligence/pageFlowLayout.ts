@@ -51,6 +51,8 @@ export interface FlowBand {
   contentX1: number;
   leftSpan: { x0: number; x1: number };
   rightSpan: { x0: number; x1: number };
+  /** True when a vertical column divider rule runs between left and right columns. */
+  hasVerticalDivider?: boolean;
 }
 
 export interface PageFlowPlan {
@@ -109,6 +111,7 @@ function priority(block: ReconstructedBlock): number {
 }
 
 function isRenderable(block: ReconstructedBlock): boolean {
+  if (block.kind === 'rule') return Boolean(block.bbox);
   if (block.kind === 'table') return Boolean(block.table);
   if (block.kind === 'diagram' || block.kind === 'logo') {
     return Boolean(block.diagram?.dataUrl || block.diagram?.originalCropDataUrl || block.originalCropDataUrl || block.text?.trim());
@@ -213,7 +216,62 @@ type Side = 'full' | 'left' | 'right';
 export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
   const pageWidth = Math.max(1, page.pageWidth || page.sourcePageWidth || 794);
   const pageHeight = Math.max(1, page.pageHeight || page.sourcePageHeight || Math.round(pageWidth * 1.4142));
-  const renderable = (page.blocks || []).filter(isRenderable);
+  const rawBlocks: ReconstructedBlock[] = [...(page.blocks || [])];
+
+  // Synthesize standalone horizontal divider rules from detected geometric shapes
+  // unless an equivalent rule block or underlined text heading already covers them.
+  if (page.shapes && page.shapes.length > 0 && rawBlocks.length > 0) {
+    const positionedXs = rawBlocks.filter(hasBox).map((b) => b.bbox);
+    const estW = positionedXs.length > 0
+      ? Math.max(...positionedXs.map((b) => b.x + b.width)) - Math.min(...positionedXs.map((b) => b.x))
+      : pageWidth * 0.82;
+    const containerBlocks = rawBlocks.filter(
+      (b) => (b.kind === 'table' || b.kind === 'diagram' || b.kind === 'logo') && b.bbox
+    );
+    const underlinedTextBlocks = rawBlocks.filter((b) => b.underline && b.bbox);
+    const existingRuleBlocks = rawBlocks.filter((b) => b.kind === 'rule' && b.bbox);
+
+    for (const shape of page.shapes) {
+      if (shape.kind !== 'hline' && shape.kind !== 'double_rule') continue;
+      if (shape.bbox.width < Math.max(120, estW * 0.35)) continue;
+
+      const insideContainer = containerBlocks.some((c) => {
+        const cb = c.bbox!;
+        return (
+          shape.bbox.y >= cb.y - 4 &&
+          shape.bbox.y <= cb.y + cb.height + 4 &&
+          shape.bbox.x >= cb.x - 10 &&
+          shape.bbox.x + shape.bbox.width <= cb.x + cb.width + 10
+        );
+      });
+      if (insideContainer) continue;
+
+      const isTextUnderline = underlinedTextBlocks.some((u) => {
+        const ub = u.bbox!;
+        return (
+          Math.abs(shape.bbox.y - (ub.y + ub.height)) <= 16 &&
+          shape.bbox.width <= ub.width + 45
+        );
+      });
+      if (isTextUnderline) continue;
+
+      const alreadyRule = existingRuleBlocks.some(
+        (rb) => Math.abs(rb.bbox!.y - shape.bbox.y) <= 16
+      );
+      if (alreadyRule) continue;
+
+      rawBlocks.push({
+        id: `flow-${shape.id}`,
+        kind: 'rule',
+        pageNumber: page.pageNumber,
+        underline: shape.kind === 'double_rule',
+        bbox: shape.bbox,
+        alignment: 'center',
+      });
+    }
+  }
+
+  const renderable = rawBlocks.filter(isRenderable);
   const { kept, droppedIds } = dedupeOverlappingBlocks(renderable);
   const unpositioned = renderable
     .filter(block => !hasBox(block))
@@ -241,10 +299,18 @@ export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
   const contentW = Math.max(1, contentX1 - contentX0);
 
   const sideOf = (item: FlowItem): Side => {
+    if (item.block.kind === 'rule' && item.width >= contentW * 0.45) return 'full';
     const x1 = item.x + item.width;
     if (item.width >= contentW * 0.6) return 'full';
     if (item.block.kind === 'table' && item.width >= contentW * 0.5) return 'full';
     if (item.x < mid - gutter * 1.5 && x1 > mid + gutter * 1.5) return 'full';
+    if (
+      item.block.columnCount === 2 &&
+      (item.block.columnIndex === 0 || item.block.columnIndex === 1) &&
+      item.width < contentW * 0.58
+    ) {
+      return item.block.columnIndex === 0 ? 'left' : 'right';
+    }
     return item.x + item.width / 2 < mid ? 'left' : 'right';
   };
 
@@ -279,10 +345,17 @@ export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
     else bandsRaw.push({ kind, items: [item] });
   }
 
+  const vLines = (page.shapes || []).filter((s) => s.kind === 'vline' && Math.abs(s.bbox.x - mid) <= contentW * 0.12);
   const bands: FlowBand[] = [];
   let prevBottom: number | null = null;
   for (const raw of bandsRaw) {
     const span = rowSpan(raw.items);
+    const hasVerticalDivider =
+      raw.kind === 'columns' &&
+      vLines.some((vl) => {
+        const oy = Math.min(span.y1, vl.bbox.y + vl.bbox.height) - Math.max(span.y0, vl.bbox.y);
+        return oy >= Math.min(40, (span.y1 - span.y0) * 0.25);
+      });
     const band: FlowBand = {
       kind: raw.kind,
       rows: raw.kind === 'full' ? buildRows(raw.items) : [],
@@ -291,6 +364,7 @@ export function planPageFlow(page: ExtractedPageContent): PageFlowPlan {
       y0: span.y0, y1: span.y1,
       gapBefore: prevBottom === null ? 0 : Math.max(0, span.y0 - prevBottom),
       contentX0, contentX1, leftSpan, rightSpan,
+      hasVerticalDivider: hasVerticalDivider || undefined,
     };
     bands.push(band);
     prevBottom = Math.max(prevBottom ?? span.y1, span.y1);

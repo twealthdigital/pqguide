@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import type { ExtractedPageContent, ReconstructedBlock } from '../../core/types';
-import { KatexFormula } from './AcademicContentRenderer';
+import type { ExtractedPageContent, MergedTableCellSpan, ReconstructedBlock } from '../../core/types';
+import { KatexFormula, RichInlineText, RichSpanText } from './AcademicContentRenderer';
 import { planPageFlow, type FlowBand, type FlowItem, type FlowRow } from '../../services/intelligence/pageFlowLayout';
 
 /**
@@ -34,6 +34,13 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
     return size;
   };
 
+  const formatBlockLabel = (block: ReconstructedBlock): string => {
+    const raw = block.label?.trim();
+    if (!raw) return '';
+    if (block.kind === 'question' && /^\d+$/.test(raw)) return `${raw}.`;
+    return raw;
+  };
+
   const renderContent = (block: ReconstructedBlock, item: FlowItem, align: 'left' | 'center' | 'right') => {
     const heightPx = item.height * scale;
     const textStyle: React.CSSProperties = {
@@ -52,47 +59,235 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
       minWidth: 0,
     };
 
+    if (block.kind === 'rule') {
+      return (
+        <hr
+          aria-hidden="true"
+          className="my-1 w-full border-0"
+          style={{
+            borderTop: block.underline ? '3px double #262626' : '1px solid #262626',
+          }}
+        />
+      );
+    }
+
     if (block.kind === 'formula') {
       const latex = block.latex || block.text || '';
-      return latex ? <div style={{ ...textStyle, overflowX: 'auto', overflowY: 'hidden' }} className="text-black">
-        <KatexFormula latex={latex} displayMode={block.displayMode !== false && item.width > contentW * 0.3} />
-      </div> : null;
+      return latex ? (
+        <div style={{ ...textStyle, overflowX: 'auto', overflowY: 'hidden' }} className="text-black">
+          <KatexFormula latex={latex} displayMode={block.displayMode !== false && item.width > contentW * 0.3} />
+        </div>
+      ) : null;
     }
 
     if (block.kind === 'diagram' || block.kind === 'logo') {
       const asset = block.diagram;
       const src = asset?.dataUrl || asset?.originalCropDataUrl || block.originalCropDataUrl;
+      const caption = asset?.caption?.trim();
+      const showCaption =
+        block.kind !== 'logo' &&
+        Boolean(caption) &&
+        caption !== 'Diagram' &&
+        caption !== 'Logo';
       if (src) {
-        return <figure className="m-0 flex justify-center" style={{ height: Math.max(24, heightPx), maxHeight: 520 }}>
-          <img src={src} alt={asset?.caption || block.label || 'Document illustration'}
-            className="h-full max-w-full object-contain" />
-        </figure>;
+        return (
+          <figure className="m-0 flex flex-col items-center">
+            <div className="flex w-full justify-center" style={{ height: Math.max(24, heightPx), maxHeight: 520 }}>
+              <img
+                src={src}
+                alt={caption || block.label || 'Document illustration'}
+                className="h-full max-w-full object-contain"
+              />
+            </div>
+            {showCaption && (
+              <figcaption className="mt-1 text-center text-[11px] leading-snug text-neutral-700">
+                {caption}
+              </figcaption>
+            )}
+          </figure>
+        );
       }
       return block.text ? <p style={textStyle}>{block.text}</p> : null;
     }
 
     if (block.kind === 'table' && block.table) {
       const table = block.table;
-      const header = table.headers?.length ? [table.headers] : [];
-      return <table className="w-full border-collapse text-black"
-        style={{ fontSize: Math.max(10, Math.min(13, fontFor(block) * 0.92)), tableLayout: 'auto' }}>
-        <tbody>
-          {[...header, ...(table.rows || [])].map((row, ri) => <tr key={ri}>
-            {row.map((cell, ci) => <td key={ci} contentEditable={editing} suppressContentEditableWarning
-              className="border border-neutral-700 px-1.5 py-1 align-top"
-              style={{ overflowWrap: 'break-word', whiteSpace: 'pre-wrap' }}>{cell}</td>)}
-          </tr>)}
-        </tbody>
-      </table>;
+      const showHeader =
+        table.columnHeaderCount !== 0 &&
+        Boolean(table.headers?.length) &&
+        table.headers.some((h) => h.trim().length > 0);
+      const cellBorderCls =
+        table.borderStyle === 'borderless'
+          ? 'border border-transparent px-2 py-1 align-top'
+          : 'border border-neutral-700 px-1.5 py-1 align-top';
+
+      // Precompute merged-cell map (0 = header row, 1..N = body rows)
+      const spanAt = new Map<string, MergedTableCellSpan>();
+      const coveredSlots = new Set<string>();
+      for (const span of table.mergedCells ?? []) {
+        const rSpan = Math.max(1, span.rowSpan);
+        const cSpan = Math.max(1, span.colSpan);
+        if (rSpan === 1 && cSpan === 1) continue;
+        spanAt.set(`${span.row},${span.col}`, { ...span, rowSpan: rSpan, colSpan: cSpan });
+        for (let dr = 0; dr < rSpan; dr += 1) {
+          for (let dc = 0; dc < cSpan; dc += 1) {
+            if (dr === 0 && dc === 0) continue;
+            coveredSlots.add(`${span.row + dr},${span.col + dc}`);
+          }
+        }
+      }
+
+      const bodyRowOffset = showHeader ? 1 : 0;
+      const alignCss = (ci: number): 'left' | 'center' | 'right' =>
+        table.columnAlignments?.[ci] === 'center'
+          ? 'center'
+          : table.columnAlignments?.[ci] === 'right'
+            ? 'right'
+            : 'left';
+
+      return (
+        <div className="w-full min-w-0">
+          {table.caption && (
+            <div className="mb-1 text-[11px] font-bold text-neutral-900">{table.caption}</div>
+          )}
+          <table
+            className={`w-full border-collapse text-black ${
+              table.borderStyle === 'borderless' ? '' : 'border border-neutral-700'
+            }`}
+            style={{ fontSize: Math.max(10, Math.min(13, fontFor(block) * 0.92)), tableLayout: 'auto' }}
+          >
+            {showHeader && (
+              <thead>
+                <tr className={table.borderStyle === 'borderless' ? 'border-b border-neutral-400' : 'bg-neutral-100'}>
+                  {table.headers.map((h, ci) => {
+                    if (coveredSlots.has(`0,${ci}`)) return null;
+                    const span = spanAt.get(`0,${ci}`);
+                    return (
+                      <th
+                        key={ci}
+                        colSpan={span?.colSpan}
+                        rowSpan={span?.rowSpan}
+                        contentEditable={editing}
+                        suppressContentEditableWarning
+                        className={`${cellBorderCls} font-bold`}
+                        style={{ overflowWrap: 'break-word', whiteSpace: 'pre-wrap', textAlign: alignCss(ci) }}
+                      >
+                        {editing ? h : h ? <RichInlineText text={h} className="inline text-inherit" /> : ''}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {(table.rows || []).map((row, ri) => (
+                <tr key={ri}>
+                  {row.map((cell, ci) => {
+                    const slotRow = ri + bodyRowOffset;
+                    if (coveredSlots.has(`${slotRow},${ci}`)) return null;
+                    const span = spanAt.get(`${slotRow},${ci}`);
+                    return (
+                      <td
+                        key={ci}
+                        colSpan={span?.colSpan}
+                        rowSpan={span?.rowSpan}
+                        contentEditable={editing}
+                        suppressContentEditableWarning
+                        className={cellBorderCls}
+                        style={{ overflowWrap: 'break-word', whiteSpace: 'pre-wrap', textAlign: alignCss(ci) }}
+                      >
+                        {editing ? (
+                          cell
+                        ) : cell ? (
+                          <RichInlineText text={cell} className="inline text-inherit" />
+                        ) : (
+                          ''
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
     }
 
-    const text = block.text || block.label || '';
-    if (!text.trim()) return null;
-    const Tag = block.kind === 'heading' ? (block.headingLevel === 1 ? 'h1' : block.headingLevel === 3 ? 'h3' : 'h2') : 'p';
-    return <Tag contentEditable={editing} suppressContentEditableWarning spellCheck={false} style={textStyle}>
-      {block.spans?.length ? block.spans.map((span, index) => <span key={index}
-        style={{ fontWeight: span.bold ? 700 : undefined, fontStyle: span.italic ? 'italic' : undefined, textDecoration: span.underline ? 'underline' : undefined }}>{span.text}</span>) : text}
-    </Tag>;
+    const formattedLabel = formatBlockLabel(block);
+    const bodyText = block.text || '';
+    const trimmedBody = bodyText.trimStart();
+    const rawLabelTrim = block.label?.trim() || '';
+    const alreadyPrefixed = Boolean(
+      formattedLabel &&
+        bodyText &&
+        (trimmedBody.startsWith(formattedLabel) || (rawLabelTrim && trimmedBody.startsWith(rawLabelTrim)))
+    );
+    const showLabelInline = Boolean(formattedLabel) && !alreadyPrefixed;
+    const displayText = bodyText || formattedLabel;
+    if (!displayText.trim()) return null;
+
+    if (editing) {
+      const editText = showLabelInline && bodyText ? `${formattedLabel} ${bodyText}` : displayText;
+      const Tag = block.kind === 'heading' ? (block.headingLevel === 1 ? 'h1' : block.headingLevel === 3 ? 'h3' : 'h2') : 'p';
+      return (
+        <Tag contentEditable suppressContentEditableWarning spellCheck={false} style={textStyle}>
+          {block.spans?.length && !showLabelInline
+            ? block.spans.map((span, index) => (
+                <span
+                  key={index}
+                  style={{
+                    fontWeight: span.bold ? 700 : undefined,
+                    fontStyle: span.italic ? 'italic' : undefined,
+                    textDecoration: span.underline ? 'underline' : undefined,
+                  }}
+                >
+                  {span.text}
+                </span>
+              ))
+            : editText}
+        </Tag>
+      );
+    }
+
+    const HeadingOrDiv =
+      block.kind === 'heading'
+        ? block.headingLevel === 1
+          ? 'h1'
+          : block.headingLevel === 3
+            ? 'h3'
+            : 'h2'
+        : 'div';
+
+    return (
+      <HeadingOrDiv style={textStyle}>
+        {showLabelInline && (
+          <span
+            style={{
+              fontWeight: block.kind === 'question' ? 700 : 600,
+              marginRight: bodyText ? '0.35em' : undefined,
+            }}
+          >
+            {formattedLabel}
+          </span>
+        )}
+        {bodyText ? (
+          block.spans?.length ? (
+            <RichSpanText
+              text={bodyText}
+              spans={block.spans}
+              bold={block.bold}
+              italic={block.italic}
+              underline={block.underline}
+              textColor={block.textColor}
+              className="inline"
+            />
+          ) : (
+            <RichInlineText text={bodyText} className="inline text-inherit" />
+          )
+        ) : null}
+      </HeadingOrDiv>
+    );
   };
 
   /** Horizontal placement of a single item inside its container span. */
@@ -104,11 +299,15 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
     const centreOffset = Math.abs((item.x + item.width / 2) - (span.x0 + span.x1) / 2) / spanW;
     const centred = block.alignment === 'center' || (frac < 0.85 && centreOffset < 0.04 && block.alignment !== 'left');
     const align: 'left' | 'center' | 'right' = centred ? 'center' : block.alignment === 'right' ? 'right' : 'left';
-    const wide = block.kind === 'table' || block.kind === 'diagram' || block.kind === 'logo';
+    const wide = block.kind === 'table' || block.kind === 'diagram' || block.kind === 'logo' || block.kind === 'rule';
 
     const style: React.CSSProperties = { minWidth: 0 };
     if (solo) {
-      if (centred) {
+      if (block.kind === 'rule') {
+        const indent = leftFrac > 0.02 ? leftFrac : 0;
+        style.marginLeft = `${indent * 100}%`;
+        style.width = `${Math.min(100 - indent * 100, frac * 100)}%`;
+      } else if (centred) {
         style.width = `${Math.min(100, (wide ? frac : Math.max(frac, 0.3)) * 100 + 2)}%`;
         style.marginLeft = 'auto';
         style.marginRight = 'auto';
@@ -116,7 +315,11 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
         style.width = `${Math.min(100, frac * 100 + 4)}%`;
         style.marginLeft = 'auto';
       } else {
-        const indent = leftFrac > 0.02 ? leftFrac : 0;
+        const levelIndent =
+          leftFrac <= 0.02 && block.indentLevel && block.indentLevel > 0
+            ? Math.min(0.16, block.indentLevel * 0.035)
+            : 0;
+        const indent = leftFrac > 0.02 ? leftFrac : levelIndent;
         style.marginLeft = `${indent * 100}%`;
         style.width = wide ? `${Math.min(100 - indent * 100, frac * 100 + 1)}%` : `${100 - indent * 100}%`;
         if (!wide && frac < 0.9) style.maxWidth = `${Math.min(100 - indent * 100, frac * 100 * 1.15 + 3)}%`;
@@ -150,6 +353,19 @@ export const EditableDocumentCanvas: React.FC<{ page: ExtractedPageContent }> = 
       return <div key={`band-${index}`} style={{ marginTop }}>
         {band.rows.map((row, ri) => renderRow(row, span, ri))}
       </div>;
+    }
+    if (band.hasVerticalDivider) {
+      return (
+        <div
+          key={`band-${index}`}
+          className="grid items-start"
+          style={{ marginTop, gridTemplateColumns: 'minmax(0, 1fr) 1px minmax(0, 1fr)', columnGap: '2%' }}
+        >
+          <div className="min-w-0">{band.left.map((row, ri) => renderRow(row, band.leftSpan, ri))}</div>
+          <div aria-hidden="true" className="self-stretch bg-neutral-400" />
+          <div className="min-w-0">{band.right.map((row, ri) => renderRow(row, band.rightSpan, ri))}</div>
+        </div>
+      );
     }
     return <div key={`band-${index}`} className="grid items-start"
       style={{ marginTop, gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', columnGap: '4%' }}>
