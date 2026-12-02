@@ -109,7 +109,7 @@ function getClientIp(req: NodeHttpRequest): string {
   return req.socket?.remoteAddress || 'unknown';
 }
 
-async function readJsonBody(
+export async function readJsonBody(
   req: NodeHttpRequest,
   maxBytes = MAX_BODY_BYTES
 ): Promise<unknown> {

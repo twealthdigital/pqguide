@@ -22,6 +22,7 @@ import { DocumentUploadScreen } from './DocumentUploadScreen';
 import { DocumentLibraryScreen } from './DocumentLibraryScreen';
 import { DocumentReviewTab } from '../features/admin/super-admin/DocumentReviewTab';
 import { PaymentsTab } from '../features/admin/super-admin/PaymentsTab';
+import { SuperAdminAiTab } from '../features/admin/super-admin/SuperAdminAiTab';
 import { AdminSettingsTab } from '../features/admin/super-admin/AdminSettingsTab';
 
 interface SuperAdminScreenProps {
@@ -92,6 +93,10 @@ const SECTION_META: Record<
   payments: {
     title: 'Payment Verifications',
     subtitle: 'Auto-verified Paystack and Flutterwave receipts with tier breakdown.',
+  },
+  platform_ai: {
+    title: 'Platform AI',
+    subtitle: 'Ask questions about the platform.',
   },
   settings: {
     title: 'UI Edits & Content Settings',
@@ -270,6 +275,8 @@ export const SuperAdminScreen: React.FC<SuperAdminScreenProps> = ({
       )}
 
       {activeSection === 'payments' && <PaymentsTab store={store} />}
+
+      {activeSection === 'platform_ai' && <SuperAdminAiTab />}
 
       {activeSection === 'settings' && (
         <AdminSettingsTab

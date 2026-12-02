@@ -8,6 +8,7 @@ import {
   createSuperAdminHttpHandlers,
 } from './server/httpAdapter.ts';
 import { createOtpEngine, type OtpEngineDeps } from './server/otpService.ts';
+import { createAiChatHandler, type AiChatModel } from './server/aiChat.ts';
 import { createAiAccessHandlers } from './server/aiAccess.ts';
 import { createRepoFlowHandlers } from './server/repoFlowService.ts';
 import { createSuperAdminEngine } from './server/superAdminService.ts';
@@ -15,7 +16,7 @@ import { createSuperAdminEngine } from './server/superAdminService.ts';
 dotenv.config({ path: path.resolve(import.meta.dirname, '.env.local') });
 dotenv.config({ path: path.resolve(import.meta.dirname, '.env') });
 
-export function createApiApp(deps?: OtpEngineDeps) {
+export function createApiApp(deps?: OtpEngineDeps, options?: { aiChatModel?: AiChatModel }) {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -27,6 +28,7 @@ export function createApiApp(deps?: OtpEngineDeps) {
   app.use('/api/auth', express.json({ limit: '64kb' }));
   app.use('/api/documents', express.json({ limit: '8mb' }));
   app.use('/api/repo', express.json({ limit: '256kb' }));
+  app.use('/api/ai', express.json({ limit: '96kb' }));
 
   const otpEngine = deps ? createOtpEngine(deps) : undefined;
   const handlers = otpEngine
@@ -41,11 +43,11 @@ export function createApiApp(deps?: OtpEngineDeps) {
     ? createDocumentHttpHandlers()
     : createDocumentHttpHandlers();
   const repoFlowHandlers = createRepoFlowHandlers();
-  const aiAccessHandlers = createAiAccessHandlers(
-    deps
-      ? createSuperAdminEngine({ ...deps, otpEngine })
-      : undefined
-  );
+  const aiEngine = deps
+    ? createSuperAdminEngine({ ...deps, otpEngine })
+    : undefined;
+  const aiAccessHandlers = createAiAccessHandlers(aiEngine);
+  const aiChatHandler = createAiChatHandler(aiEngine, options?.aiChatModel);
 
   app.get('/api/auth/email-otp/status', (req: Request, res: Response) => {
     void handlers.handleStatus(req, res);
@@ -166,6 +168,10 @@ export function createApiApp(deps?: OtpEngineDeps) {
   // Conversational AI: Super Admin ONLY. Default-deny for everything under /api/ai.
   app.get('/api/ai/access', (req: Request, res: Response) => {
     void aiAccessHandlers.handleAccess(req, res);
+  });
+
+  app.all('/api/ai/chat', (req: Request, res: Response) => {
+    void aiChatHandler(req, res);
   });
 
   app.all('/api/ai/*', (req: Request, res: Response) => {

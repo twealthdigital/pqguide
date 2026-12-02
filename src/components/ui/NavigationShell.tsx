@@ -30,6 +30,7 @@ import {
   Lock,
   LogOut,
   Megaphone,
+  MessageSquare,
   MoreVertical,
   Search,
   Settings,
@@ -545,6 +546,7 @@ export const NavigationShell: React.FC<NavigationShellProps> = ({
     },
     { id: 'document_library', label: 'Doc Library', icon: <FolderOpen className="w-[18px] h-[18px]" /> },
     { id: 'payments', label: 'Payments', icon: <CreditCard className="w-[18px] h-[18px]" /> },
+    { id: 'platform_ai', label: 'Platform AI', icon: <MessageSquare className="w-[18px] h-[18px]" /> },
   ];
 
   const infoLinks: Array<{ id: AppScreen; label: string; icon: React.ReactNode }> = [

@@ -36,6 +36,7 @@ export type SuperAdminSectionId =
   | 'document_review'
   | 'document_library'
   | 'payments'
+  | 'platform_ai'
   | 'settings';
 
 export type SchoolAdminSectionId =
