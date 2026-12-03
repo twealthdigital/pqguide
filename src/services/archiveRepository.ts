@@ -2665,6 +2665,15 @@ class ArchiveRepository {
       };
     });
 
+    // A Super Admin is the reviewer, so their own upload that passed every automated
+    // check goes straight to students instead of waiting in the admin records.
+    // School Admin uploads, and anything flagged or rejected, still wait for review.
+    if (actor.role === 'super_admin' && record.publicationStatus === 'pending_review') {
+      return this.reviewSubmittedDocument(actor, record.id, 'approve', {
+        note: 'Published automatically: uploaded by a Super Admin.',
+      });
+    }
+
     return record;
   }
 
@@ -2872,24 +2881,19 @@ class ArchiveRepository {
   }
 
   /**
-   * Decides where a published document lives for students. A past question with real
-   * numbered questions goes to Past Questions; everything else (lecture notes, study
-   * material, diagrams, references, or a "past question" with no readable questions)
-   * goes to Materials so nothing published is ever invisible.
+   * Decides where a published document lives for students. A document uploaded as a
+   * past question always appears under Past Questions, whether or not numbered
+   * questions could be read from it (the reader then shows the document text).
+   * Lecture notes, study material, diagrams and references appear under Materials.
+   * The Super Admin can override with an explicit choice when publishing.
    */
   private resolveDocDestination(
     doc: AcademicDocumentRecord,
     preferred: 'auto' | DocumentDestination = 'auto'
   ): DocumentDestination {
-    const wantsPastQuestion =
-      preferred === 'past_question' || (preferred === 'auto' && doc.category === 'past_question');
-    const hasQuestions =
-      extractQuestionsFromText(doc.extractedText).length > 0 ||
-      (doc.academicStructure?.questions.length ?? 0) > 0;
-    if (wantsPastQuestion && hasQuestions) {
-      return 'past_question';
-    }
-    return 'study_material';
+    if (preferred === 'past_question') return 'past_question';
+    if (preferred === 'study_material') return 'study_material';
+    return doc.category === 'past_question' ? 'past_question' : 'study_material';
   }
 
   /**

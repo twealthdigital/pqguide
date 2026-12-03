@@ -603,7 +603,25 @@ export const PastQuestionReaderScreen: React.FC<PastQuestionReaderScreenProps> =
               </header>
             )}
 
-            {matchingQuestions.length === 0 ? (
+            {doc.questions.length === 0 ? (
+              doc.extractedText.trim() ? (
+                <div className="mt-6 space-y-4 font-serif text-[15px] leading-7 text-[#1A1B20]">
+                  {doc.extractedText
+                    .split(/\n{2,}/)
+                    .map((para) => para.trim())
+                    .filter(Boolean)
+                    .map((para, i) => (
+                      <p key={i} className="whitespace-pre-wrap">
+                        {para}
+                      </p>
+                    ))}
+                </div>
+              ) : (
+                <p className="py-8 text-center text-sm text-[#686C78]">
+                  The text of this document could not be read.
+                </p>
+              )
+            ) : matchingQuestions.length === 0 ? (
               <p className="py-8 text-center text-sm text-[#686C78]">
                 No questions match "{inlineQuery}".
               </p>
