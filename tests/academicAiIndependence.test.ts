@@ -93,11 +93,9 @@ describe('Step 9: academic AI is independent of chat', () => {
     assert.deepEqual(offenders, []);
   });
 
-  test('document routes are not mounted behind the chat guard or under /api/ai', () => {
+  test('the server has no document routes and no academic routes under /api/ai', () => {
     const server = readFileSync(join(ROOT, 'server.ts'), 'utf8');
-    const docLines = server.split('\n').filter((l) => l.includes('/api/documents/'));
-    assert.ok(docLines.length > 0);
-    for (const l of docLines) assert.doesNotMatch(l, /Ai|ai[A-Z]/);
+    assert.doesNotMatch(server, /\/api\/documents/);
     assert.doesNotMatch(server, /\/api\/ai\/(generate|search|exam|topics|materials)/);
   });
 

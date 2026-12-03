@@ -1,5 +1,0 @@
-pix2text==1.1.7
-fastapi>=0.115,<1
-uvicorn[standard]>=0.30,<1
-python-multipart>=0.0.9,<1
-Pillow>=10,<13

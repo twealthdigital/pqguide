@@ -4,6 +4,22 @@ import 'katex/dist/katex.min.css';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { sanitizeSafeUrl } from '../../core/security';
 
+
+/** Plain paragraph blocks from page text. Used when a page has no stored layout blocks. */
+function buildPlainTextBlocks(pageNumber: number, text: string): ReconstructedBlock[] {
+  return (text || '')
+    .split(/\n{2,}/)
+    .map((para) => para.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .map((para, i) => ({
+      id: `plain-${pageNumber}-${i}`,
+      kind: 'paragraph' as const,
+      pageNumber,
+      readingOrder: i,
+      text: para,
+    }));
+}
+
 export interface StructuredAiBlock {
   type: 'paragraph' | 'math' | 'steps' | 'table' | 'chart' | 'diagram' | 'practice_question';
   title?: string;
@@ -45,7 +61,6 @@ import type {
   SignatureDetection,
   StampDetection,
 } from '../../core/types';
-import { buildBlocksFromStructuredText } from '../../services/intelligence/layoutReconstructor';
 
 export const KatexFormula: React.FC<{
   latex: string;
@@ -1225,15 +1240,7 @@ export const ReconstructedPageFlow: React.FC<{
   const blocks: ReconstructedBlock[] =
     page.blocks && page.blocks.length > 0
       ? page.blocks
-      : buildBlocksFromStructuredText({
-          pageNumber: page.pageNumber,
-          text: page.text,
-          tables: page.tables,
-          formulas: page.formulas,
-          diagrams: page.diagrams,
-          headerLines: page.headerLines,
-          footerLines: page.footerLines,
-        });
+      : buildPlainTextBlocks(page.pageNumber, page.text);
 
   if (blocks.length === 0) {
     return (

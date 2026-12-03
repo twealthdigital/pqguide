@@ -1,15 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   CheckCircle2,
-  Clock,
+  Download,
   Eye,
   FileText,
   Loader2,
   Pencil,
-  RotateCcw,
-  ScanLine,
   ShieldAlert,
   Trash2,
   UploadCloud,
@@ -23,36 +20,13 @@ import type {
   SemesterType,
   StudentLevel,
 } from '../core/types';
-import { hasPermission, isRestrictedAccount } from '../core/permissions';
-import { sanitizeSafeUrl } from '../core/security';
+import { isRestrictedAccount } from '../core/permissions';
 import { archiveRepository } from '../services/archiveRepository';
 import { useArchiveStore } from '../hooks/useArchiveStore';
-import {
-  MAX_SCANNER_BATCH_FILES,
-  MAX_SCANNER_FILE_BYTES,
-  validateMagicAndSecurity,
-} from '../services/intelligence/fileSecurity';
-import {
-  fileToScanInput,
-  inspectAndExtractZipEntries,
-  scanSingleAcademicInput,
-  type ScanInputFile,
-  type ScanProgressUpdate,
-  type ScanStageId,
-} from '../services/intelligence/documentScannerEngine';
-import { validateScannedDocument } from '../services/intelligence/validationEngine';
-import {
-  queryServerOcrCapabilities,
-  type ClientOcrCapabilities,
-  type OcrEngineMode,
-} from '../services/intelligence/ocrRouter';
-import { EditableDocumentCanvas } from '../components/academic/EditableDocumentCanvas';
-import {
-  DetailDialog,
-  SectionHeadingBar,
-  SurfaceCard,
-  TactileButton,
-} from '../components/ui';
+import { MAX_UPLOAD_BATCH_FILES } from '../services/intelligence/fileSecurity';
+import { downloadOriginalDocumentFile } from '../services/intelligence/storageAdapter';
+import { fileToBytes, intakeCleanDocument } from '../services/intake/documentIntake';
+import { DetailDialog, SectionHeadingBar, SurfaceCard, TactileButton } from '../components/ui';
 
 interface DocumentUploadScreenProps {
   currentUser: AuthenticatedUser;
@@ -60,27 +34,20 @@ interface DocumentUploadScreenProps {
   asSchoolAdmin?: boolean;
 }
 
-interface QueueItem {
+interface UploadForm {
+  category: AcademicDocCategory;
+  courseCode: string;
+  courseTitle: string;
+  level: StudentLevel;
+  semester: SemesterType;
+  session: string;
+}
+
+interface UploadOutcome {
   id: string;
   fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  parentZipName?: string;
-  status: 'queued' | 'processing' | 'completed' | 'cancelled' | 'failed';
-  stage: ScanStageId;
-  stageLabel: string;
-  currentPage?: number;
-  totalPages?: number;
-  progressPercent?: number;
-  matchingAccuracy?: number;
-  ocrProgress?: number;
-  preprocessingStatus?: string;
-  error?: string;
-  inputFile?: ScanInputFile;
-  abortController?: AbortController;
-  record?: AcademicDocumentRecord;
-  /** Set when this file replaces an existing upload ("Update"). */
-  replaceDocId?: string;
+  ok: boolean;
+  message: string;
 }
 
 const CATEGORY_LABELS: Record<AcademicDocCategory, string> = {
@@ -107,24 +74,17 @@ const NOTIFY_OPTIONS: Array<{ value: DocumentPublishOptions['notify']; label: st
   { value: 'none', label: 'No alert' },
 ];
 
+const EMPTY_FORM: UploadForm = {
+  category: 'past_question',
+  courseCode: '',
+  courseTitle: '',
+  level: '100L',
+  semester: 'First Semester',
+  session: '',
+};
+
 function destinationLabel(d?: string): string {
   return d === 'past_question' ? 'Past Questions' : d === 'study_material' ? 'Materials' : 'the student side';
-}
-
-function qualityBadge(status?: AcademicDocumentRecord['extractionQualityStatus']): {
-  label: string;
-  toneClass: string;
-} {
-  if (status === 'failed') {
-    return { label: 'Scan failed', toneClass: 'bg-[#FEE2E2] text-[#B91C1C] border-[#FECACA]' };
-  }
-  if (status === 'needs_review') {
-    return { label: 'Needs review', toneClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]' };
-  }
-  if (status === 'completed_with_warnings') {
-    return { label: 'Warnings', toneClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]' };
-  }
-  return { label: 'Clean scan', toneClass: 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]' };
 }
 
 function formatBytes(bytes: number): string {
@@ -133,20 +93,12 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/**
- * What the person who uploaded sees. The scanning, typed conversion and AI
- * cross-check all run in the background, so only the outcome is shown.
- */
 function uploadStatus(
   record: AcademicDocumentRecord,
   isSuperAdmin = true
-): {
-  label: string;
-  note: string;
-  toneClass: string;
-} {
+): { label: string; note: string; toneClass: string } {
   // School admins only ever see Pending until the Super Admin publishes, or explicitly
-  // declines / asks for a new copy. Automated check results are never shown to them.
+  // declines / asks for a new copy.
   const decidedBySuperAdmin =
     Boolean(record.reviewerId) &&
     (record.publicationStatus === 'rejected' || record.publicationStatus === 'resubmission_requested');
@@ -158,11 +110,7 @@ function uploadStatus(
     };
   }
   if (record.publicationStatus === 'published') {
-    return {
-      label: 'Published',
-      note: 'Live and available.',
-      toneClass: 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]',
-    };
+    return { label: 'Published', note: 'Live and available.', toneClass: 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]' };
   }
   if (record.publicationStatus === 'rejected') {
     return {
@@ -174,20 +122,22 @@ function uploadStatus(
   if (record.publicationStatus === 'resubmission_requested') {
     return {
       label: 'Resubmit',
-      note: record.rejectionReason || 'A clearer copy is needed.',
+      note: record.rejectionReason || 'A new copy is needed.',
       toneClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]',
     };
   }
   if (record.publicationStatus === 'flagged' || record.decision !== 'auto_approved') {
     return {
       label: 'Needs attention',
-      note: 'The automatic checks found an issue with this document.',
+      note: record.duplicateOfDocId
+        ? 'This file matches a document that is already uploaded.'
+        : 'This document needs a look before it can be published.',
       toneClass: 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]',
     };
   }
   return {
-    label: 'Success',
-    note: 'Converted to a typed document and cross-checked. Waiting for the Super Admin to publish.',
+    label: 'Uploaded',
+    note: 'Waiting for the Super Admin to publish.',
     toneClass: 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]',
   };
 }
@@ -198,67 +148,26 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
 }) => {
   const store = useArchiveStore();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
 
   const isSuperAdmin = currentUser.role === 'super_admin' && !asSchoolAdmin;
   const schoolId =
     currentUser.assignedSchoolId || store.selectedSchoolId || store.schools[0]?.id || 'sch-aaua';
-  // Everything below is detected automatically from the document itself.
-  const level: StudentLevel | 'auto' = 'auto';
-  const semester: SemesterType = 'First Semester';
-  const categoryOverride: AcademicDocCategory | 'auto' = 'auto';
-  const courseCodeOverride = '';
-  const sessionOverride = '';
+  const restricted = isRestrictedAccount(currentUser);
 
-  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [form, setForm] = useState<UploadForm>(EMPTY_FORM);
+  const [busy, setBusy] = useState(false);
+  const [outcomes, setOutcomes] = useState<UploadOutcome[]>([]);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [previewRecord, setPreviewRecord] = useState<AcademicDocumentRecord | null>(null);
-  const [previewMode, setPreviewMode] = useState<'extracted' | 'optimized'>('extracted');
   const [decliningId, setDecliningId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-
-  // Super Admin: where published documents go and who is alerted.
   const [publishOptions, setPublishOptions] = useState<DocumentPublishOptions>({
     destination: 'auto',
     notify: 'students',
   });
-  const publishOptionsRef = useRef(publishOptions);
-  useEffect(() => {
-    publishOptionsRef.current = publishOptions;
-  }, [publishOptions]);
-
-  const [ocrEngineMode, setOcrEngineMode] = useState<OcrEngineMode>('auto');
-  const [localOnlyOcr, setLocalOnlyOcr] = useState(false);
-  const [ocrCaps, setOcrCaps] = useState<ClientOcrCapabilities | null>(null);
-  const ocrEngineModeRef = useRef<OcrEngineMode>('auto');
-  const localOnlyOcrRef = useRef(false);
-  const ocrCapsRef = useRef<ClientOcrCapabilities | null>(null);
-  const pendingJobsRef = useRef<Array<{ id: string; input: ScanInputFile; replaceDocId?: string }>>([]);
-  const queueRunningRef = useRef(false);
-  const cancelledIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    ocrEngineModeRef.current = ocrEngineMode;
-  }, [ocrEngineMode]);
-  useEffect(() => {
-    localOnlyOcrRef.current = localOnlyOcr;
-  }, [localOnlyOcr]);
-  useEffect(() => {
-    let active = true;
-    void queryServerOcrCapabilities().then((caps) => {
-      if (active && caps) {
-        setOcrCaps(caps);
-        ocrCapsRef.current = caps;
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Edit dialog + "Update" (replace file)
-  const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
   const [editingDoc, setEditingDoc] = useState<AcademicDocumentRecord | null>(null);
   const [editForm, setEditForm] = useState({
@@ -271,8 +180,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     category: 'past_question' as AcademicDocCategory,
   });
 
-  const restricted = isRestrictedAccount(currentUser);
-
   // Failed uploads are reported to the Super Admin only (never to the uploader).
   const reportFailure = (fileName: string, reason: string) => {
     try {
@@ -282,494 +189,103 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     }
   };
 
-  const patchQueueItem = (id: string, patch: Partial<QueueItem>) => {
-    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  const formProblem = (): string | null => {
+    if (!form.courseCode.trim()) return 'Enter the course code before choosing a file.';
+    if (!/^\d{4}\/\d{4}$/.test(form.session.trim())) return 'Enter the session as 2023/2024.';
+    return null;
   };
 
-  const processSingleQueueItem = async (
-    id: string,
-    inputFile: ScanInputFile,
-    replaceDocId?: string
-  ) => {
-    const controller = new AbortController();
-    patchQueueItem(id, {
-      status: 'processing',
-      stage: 'validating',
-      stageLabel: 'Checking magic bytes & format security',
-      error: undefined,
-      abortController: controller,
-    });
-
-    const onProgress = (upd: ScanProgressUpdate) => {
-      patchQueueItem(id, {
-        stage: upd.stage,
-        stageLabel: upd.stageLabel,
-        currentPage: upd.currentPage,
-        totalPages: upd.totalPages,
-        progressPercent: upd.progressPercent,
-        ocrProgress: upd.ocrProgress,
-        preprocessingStatus: upd.preprocessingStatus,
-      });
-    };
-
-    try {
-      let resolvedCaps = ocrCapsRef.current;
-      if (!resolvedCaps) {
-        resolvedCaps = await queryServerOcrCapabilities();
-        if (resolvedCaps) {
-          ocrCapsRef.current = resolvedCaps;
-          setOcrCaps(resolvedCaps);
-        }
-      }
-      if (controller.signal.aborted || cancelledIdsRef.current.has(id)) {
-        patchQueueItem(id, {
-          status: 'cancelled',
-          stage: 'cancelled',
-          stageLabel: 'Scan cancelled cleanly',
-          abortController: undefined,
-        });
-        return;
-      }
-
-      const artifact = await scanSingleAcademicInput(inputFile, {
-        docId: id,
-        signal: controller.signal,
-        engineMode: ocrEngineModeRef.current,
-        visionFallback: localOnlyOcrRef.current ? 'off' : 'always',
-        onProgress,
-      });
-
-      if (controller.signal.aborted) {
-        patchQueueItem(id, {
-          status: 'cancelled',
-          stage: 'cancelled',
-          stageLabel: 'Scan cancelled safely',
-        });
-        return;
-      }
-      patchQueueItem(id, {
-        matchingAccuracy: typeof artifact.averageOcrConfidence === 'number'
-          ? Math.round(artifact.averageOcrConfidence)
-          : undefined,
-        stageLabel: 'Document reconstruction complete · verifying text',
-      });
-
-      // Optional server binary optimization & Redis SHA-256 lookup when under 2.5 MB image/document
-      let serverOptimizedPreviewUrl: string | undefined;
-      let serverDuplicateId: string | undefined;
-      if (artifact.detectedFormat === 'image' && inputFile.bytes.byteLength <= 2_400_000) {
-        patchQueueItem(id, {
-          stage: 'optimizing',
-          stageLabel: 'Normalizing scan clarity on server',
-        });
-        try {
-          let b64 = '';
-          if (typeof window !== 'undefined') {
-            let bin = '';
-            const chunk = 0x8000;
-            for (let i = 0; i < inputFile.bytes.length; i += chunk) {
-              bin += String.fromCharCode(...inputFile.bytes.subarray(i, i + chunk));
-            }
-            b64 = btoa(bin);
-          }
-          const srvRes = await fetch('/api/documents/validate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              docId: id,
-              fileName: inputFile.name,
-              mimeType: inputFile.type,
-              base64Data: b64,
-              sha256: artifact.sha256,
-            }),
-          });
-          if (srvRes.ok) {
-            const payload = (await srvRes.json()) as {
-              ok?: boolean;
-              optimizedPreviewUrl?: string;
-              duplicateKnownInIndex?: boolean;
-              existingDocId?: string;
-            };
-            if (payload.optimizedPreviewUrl) {
-              serverOptimizedPreviewUrl = payload.optimizedPreviewUrl;
-            }
-            if (payload.duplicateKnownInIndex && payload.existingDocId) {
-              serverDuplicateId = payload.existingDocId;
-            }
-          }
-        } catch (err) {
-          if ((err as { name?: string })?.name === 'AbortError') throw err;
-        }
-      }
-
-      patchQueueItem(id, {
-        stage: 'deterministic_checks',
-        stageLabel: 'Running deterministic integrity, duplicate & structure checks',
-        progressPercent: 90,
-      });
-
-      const localDup = archiveRepository.findDocumentBySha256(artifact.sha256);
-      const effectiveCourseCode = artifact.courseCode;
-
-      patchQueueItem(id, {
-        stage: 'ai_cross_check',
-        stageLabel: 'Cross-checking academic structure & risk signals',
-        progressPercent: 94,
-      });
-
-      const validation = await validateScannedDocument({
-        artifact: {
-          ...artifact,
-          courseCode: effectiveCourseCode,
-        },
-        duplicateLookup: localDup
-          ? {
-              isDuplicate: true,
-              existingDocId: localDup.id,
-              existingTitle: localDup.title,
-            }
-          : serverDuplicateId
-            ? {
-                isDuplicate: true,
-                existingDocId: serverDuplicateId,
-                existingTitle: `Indexed Document (${serverDuplicateId})`,
-              }
-            : { isDuplicate: false },
-        overrideCourseCode: effectiveCourseCode,
-        signal: controller.signal,
-      });
-
-      patchQueueItem(id, {
-        stage: 'decision',
-        stageLabel: 'Finalizing verification status & saving to repository',
-        progressPercent: 98,
-      });
-
-      const selectedLevel: StudentLevel =
-        level === 'auto' ? artifact.level : level;
-
-      const saved = archiveRepository.submitScannedDocument(currentUser, {
-        id,
-        title: artifact.suggestedTitle,
-        courseCode: effectiveCourseCode,
-        courseTitle: artifact.courseTitle,
-        level: selectedLevel,
-        schoolId,
-        session: sessionOverride || artifact.session,
-        semester,
-        category: categoryOverride === 'auto' ? artifact.category : categoryOverride,
-        originalFileName: artifact.fileName,
-        mimeType: artifact.mimeType,
-        detectedFormat: artifact.detectedFormat,
-        fileSizeBytes: artifact.fileSizeBytes,
-        sha256: artifact.sha256,
-        originalFileRef: artifact.originalStorageRef,
-        optimizedPreviewUrl: serverOptimizedPreviewUrl ?? artifact.optimizedPreviewUrl,
-        pageCount: artifact.pageCount,
-        extractedText: artifact.extractedText,
-        summary: artifact.summary,
-        headings: artifact.headings,
-        pages: artifact.pages,
-        diagrams: artifact.diagrams,
-        tables: artifact.tables,
-        formulas: artifact.formulas,
-        qrCodesFound: artifact.qrCodesFound,
-        averageOcrConfidence: artifact.averageOcrConfidence,
-        extractionQualityStatus: artifact.extractionQualityStatus,
-        processedPages: artifact.processedPages,
-        unprocessedPages: artifact.unprocessedPages,
-        extractionWarnings: artifact.extractionWarnings,
-        deterministicChecks: validation.deterministicChecks,
-        aiFindings: validation.aiFindings,
-        decision: validation.decision,
-        riskLevel: validation.riskLevel,
-        decisionReason: validation.decisionReason,
-        parentZipName: artifact.parentZipName,
-        replaceDocId,
-        academicMetadata: artifact.academicMetadata,
-        classification: artifact.classification,
-        integrityReport: artifact.integrityReport,
-        languageAnalysis: artifact.languageAnalysis,
-        academicStructure: artifact.academicStructure,
-        omrResults: artifact.omrResults,
-        formResults: artifact.formResults,
-        handwritingAnalysis: artifact.handwritingAnalysis,
-        signatures: artifact.signatures,
-        stamps: artifact.stamps,
-        moduleReports: artifact.moduleReports,
-        processingDurationMs: artifact.processingDurationMs,
-      });
-
-      // Super Admin uploads go live straight away (when the checks pass), routed to the
-      // chosen destination and alerting only the chosen recipients.
-      let finalRecord = saved;
-      if (isSuperAdmin && saved.decision === 'auto_approved' && saved.publicationStatus === 'pending_review') {
-        try {
-          finalRecord = archiveRepository.reviewSubmittedDocument(currentUser, saved.id, 'approve', {
-            publish: publishOptionsRef.current,
-          });
-          setNotice(`"${finalRecord.title}" published to ${destinationLabel(finalRecord.publishedTo)}.`);
-        } catch {
-          /* stays pending; the Publish button is still available */
-        }
-      }
-
-      patchQueueItem(id, {
-        status: 'completed',
-        stage: 'completed',
-        stageLabel: uploadStatus(finalRecord).label,
-        record: finalRecord,
-        abortController: undefined,
-      });
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError' || controller.signal.aborted) {
-        patchQueueItem(id, {
-          status: 'cancelled',
-          stage: 'cancelled',
-          stageLabel: 'Scan cancelled cleanly',
-          abortController: undefined,
-        });
-        return;
-      }
-
-      const reason = err instanceof Error ? err.message : 'Unable to process this file.';
-      reportFailure(inputFile.name, reason);
-      patchQueueItem(id, {
-        status: 'failed',
-        stage: 'failed',
-        stageLabel: 'Processing failed',
-        error: reason,
-        abortController: undefined,
-      });
-    }
-  };
-
-  const enqueueFiles = async (rawFiles: FileList | File[], replaceDocId?: string) => {
+  const uploadFiles = async (fileList: FileList | File[], replaceDocId?: string) => {
+    const files = Array.from(fileList);
+    if (files.length === 0 || busy) return;
     setBannerError(null);
-    if (!hasPermission(currentUser, 'docs:scan_submit')) {
-      setBannerError(
-        restricted
-          ? 'Your account is currently in read-only mode. Contact support before uploading new documents.'
-          : 'Only authorized administrators can scan or submit academic documents.'
-      );
+    setNotice(null);
+
+    if (files.length > MAX_UPLOAD_BATCH_FILES) {
+      setBannerError(`Please select up to ${MAX_UPLOAD_BATCH_FILES} files at a time.`);
       return;
     }
-
-    const files = Array.from(rawFiles);
-    if (files.length === 0) return;
-    if (files.length > MAX_SCANNER_BATCH_FILES) {
-      setBannerError(
-        `Please select up to ${MAX_SCANNER_BATCH_FILES} files per upload batch.`
-      );
-      return;
-    }
-
     if (replaceDocId && files.length !== 1) {
       setBannerError('Choose one file to update this document.');
       return;
     }
 
-    const workQueue: Array<{ id: string; input: ScanInputFile; replaceDocId?: string }> = [];
-
-    for (const file of files) {
-      if (file.size === 0) {
-        reportFailure(file.name, 'File has 0 bytes.');
-        setQueue((prev) => [
-          {
-            id: `fail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            fileName: file.name,
-            mimeType: file.type,
-            sizeBytes: 0,
-            status: 'failed',
-            stage: 'failed',
-            stageLabel: 'Empty file',
-            error: 'File has 0 bytes and cannot be scanned.',
-          },
-          ...prev,
-        ]);
-        continue;
-      }
-
-      if (file.size > MAX_SCANNER_FILE_BYTES) {
-        reportFailure(file.name, 'File is over the size limit.');
-        setQueue((prev) => [
-          {
-            id: `fail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            fileName: file.name,
-            mimeType: file.type,
-            sizeBytes: file.size,
-            status: 'failed',
-            stage: 'failed',
-            stageLabel: 'Size limit exceeded',
-            error: `File exceeds the ${Math.round(MAX_SCANNER_FILE_BYTES / (1024 * 1024))} MB limit.`,
-          },
-          ...prev,
-        ]);
-        continue;
-      }
-
-      const input = await fileToScanInput(file);
-      const quickCheck = validateMagicAndSecurity({
-        fileName: input.name,
-        mimeType: input.type,
-        bytes: input.bytes,
-      });
-
-      if (!quickCheck.valid) {
-        reportFailure(input.name, quickCheck.error ?? 'Unsupported or unsafe file.');
-        setQueue((prev) => [
-          {
-            id: `fail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            fileName: input.name,
-            mimeType: input.type,
-            sizeBytes: input.size,
-            status: 'failed',
-            stage: 'failed',
-            stageLabel: 'Blocked file signature',
-            error: quickCheck.error ?? 'Unsupported or unsafe file.',
-            inputFile: input,
-          },
-          ...prev,
-        ]);
-        continue;
-      }
-
-      if (replaceDocId && quickCheck.format === 'zip') {
-        setBannerError('Choose a single document (not a ZIP) to update this upload.');
-        continue;
-      }
-
-      if (quickCheck.format === 'zip') {
-        try {
-          const unpacked = await inspectAndExtractZipEntries(input.bytes, input.name);
-          for (const entry of unpacked) {
-            const id = `adoc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-            setQueue((prev) => [
-              {
-                id,
-                fileName: entry.name,
-                mimeType: entry.type,
-                sizeBytes: entry.size,
-                parentZipName: input.name,
-                status: 'queued',
-                stage: 'queued',
-                stageLabel: `Extracted from ${input.name} · Queued`,
-                inputFile: entry,
-              },
-              ...prev,
-            ]);
-            workQueue.push({ id, input: entry });
-          }
-        } catch (err) {
-          reportFailure(input.name, err instanceof Error ? err.message : 'ZIP archive rejected.');
-          setQueue((prev) => [
-            {
-              id: `zipfail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              fileName: input.name,
-              mimeType: input.type,
-              sizeBytes: input.size,
-              status: 'failed',
-              stage: 'failed',
-              stageLabel: 'Archive safety check failed',
-              error: err instanceof Error ? err.message : 'ZIP archive rejected.',
-            },
-            ...prev,
-          ]);
-        }
-      } else {
-        const id = `adoc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        setQueue((prev) => [
-          {
-            id,
-            fileName: input.name,
-            mimeType: input.type,
-            sizeBytes: input.size,
-            status: 'queued',
-            stage: 'queued',
-            stageLabel: 'Queued for scanning',
-            inputFile: input,
-            replaceDocId,
-          },
-          ...prev,
-        ]);
-        workQueue.push({ id, input, replaceDocId });
-      }
-    }
-
-    // Enqueue jobs into shared sequential runner so simultaneous drops & retries never overlap
-    pendingJobsRef.current.push(...workQueue);
-    void drainUploadQueue();
-  };
-
-  const drainUploadQueue = async () => {
-    if (queueRunningRef.current) return;
-    queueRunningRef.current = true;
-    try {
-      while (pendingJobsRef.current.length > 0) {
-        const nextJob = pendingJobsRef.current.shift()!;
-        if (cancelledIdsRef.current.has(nextJob.id)) {
-          cancelledIdsRef.current.delete(nextJob.id);
-          continue;
-        }
-        await processSingleQueueItem(nextJob.id, nextJob.input, nextJob.replaceDocId);
-        cancelledIdsRef.current.delete(nextJob.id);
-      }
-    } finally {
-      queueRunningRef.current = false;
-    }
-  };
-
-  const handleCancelQueueItem = (item: QueueItem) => {
-    cancelledIdsRef.current.add(item.id);
-    if (item.status === 'processing' && item.abortController) {
-      item.abortController.abort();
+    const replacing = replaceDocId
+      ? store.academicDocuments.find((d) => d.id === replaceDocId)
+      : undefined;
+    if (replaceDocId && !replacing) {
+      setBannerError('The document you are updating no longer exists.');
       return;
     }
-    pendingJobsRef.current = pendingJobsRef.current.filter((j) => j.id !== item.id);
-    patchQueueItem(item.id, {
-      status: 'cancelled',
-      stage: 'cancelled',
-      stageLabel: 'Scan cancelled while queued',
-      abortController: undefined,
-    });
+    if (!replacing) {
+      const problem = formProblem();
+      if (problem) {
+        setBannerError(problem);
+        return;
+      }
+    }
+
+    setBusy(true);
+    const results: UploadOutcome[] = [];
+    for (const file of files) {
+      const id = `adoc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      try {
+        if (file.size === 0) throw new Error('File has 0 bytes.');
+        const bytes = await fileToBytes(file);
+        const intake = await intakeCleanDocument(file, bytes, id);
+        if (!intake.ok) throw new Error(intake.error);
+        const r = intake.result;
+        const baseTitle = r.fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+
+        archiveRepository.submitAcademicDocument(currentUser, {
+          id,
+          title: replacing?.title ?? baseTitle,
+          courseCode: replacing?.courseCode ?? form.courseCode,
+          courseTitle: replacing?.courseTitle ?? (form.courseTitle.trim() || baseTitle),
+          level: replacing?.level ?? form.level,
+          schoolId,
+          session: replacing?.session ?? form.session,
+          semester: replacing?.semester ?? form.semester,
+          category: replacing?.category ?? form.category,
+          originalFileName: r.fileName,
+          mimeType: r.mimeType,
+          detectedFormat: r.detectedFormat,
+          fileSizeBytes: r.fileSizeBytes,
+          sha256: r.sha256,
+          originalFileRef: r.originalStorageRef,
+          pageCount: r.pageCount,
+          extractedText: r.extractedText,
+          summary: '',
+          headings: [],
+          decision: 'auto_approved',
+          riskLevel: 'low',
+          replaceDocId,
+        });
+        results.push({
+          id,
+          fileName: r.fileName,
+          ok: true,
+          message: r.notes[0] ?? 'Uploaded. Waiting for the Super Admin to publish.',
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'The upload could not be completed.';
+        reportFailure(file.name, reason);
+        results.push({ id, fileName: file.name, ok: false, message: reason });
+      }
+    }
+    setOutcomes((prev) => [...results, ...prev].slice(0, 20));
+    setBusy(false);
   };
-
-  const handleRetryItem = (item: QueueItem) => {
-    if (!item.inputFile || item.status === 'processing' || item.status === 'queued') return;
-    cancelledIdsRef.current.delete(item.id);
-    patchQueueItem(item.id, {
-      status: 'queued',
-      stage: 'queued',
-      stageLabel: 'Queued for retry',
-      error: undefined,
-    });
-    pendingJobsRef.current.push({
-      id: item.id,
-      input: item.inputFile,
-      replaceDocId: item.replaceDocId,
-    });
-    void drainUploadQueue();
-  };
-
-  const handleRemoveItem = (id: string) => {
-    cancelledIdsRef.current.add(id);
-    pendingJobsRef.current = pendingJobsRef.current.filter((j) => j.id !== id);
-    setQueue((prev) => prev.filter((item) => item.id !== id));
-  };
-
-  const pendingCount = useMemo(
-    () => queue.filter((q) => q.status === 'processing' || q.status === 'queued').length,
-    [queue]
-  );
-
-  const visibleQueue = queue.filter((q) => q.status !== 'completed');
 
   const uploads = useMemo(() => {
     const all = store.academicDocuments ?? [];
     return all
       .filter((d) =>
-        isSuperAdmin ? true : currentUser.assignedSchoolId ? d.schoolId === currentUser.assignedSchoolId : d.submittedById === currentUser.id
+        isSuperAdmin
+          ? true
+          : currentUser.assignedSchoolId
+            ? d.schoolId === currentUser.assignedSchoolId
+            : d.submittedById === currentUser.id
       )
       .slice()
       .sort((x, y) => (y.submittedAt > x.submittedAt ? 1 : -1));
@@ -786,15 +302,12 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
   };
 
   const handlePublish = (doc: AcademicDocumentRecord) =>
-    runAction(
-      () => {
-        const published = archiveRepository.reviewSubmittedDocument(currentUser, doc.id, 'approve', {
-          publish: publishOptions,
-        });
-        return `"${doc.title}" published to ${destinationLabel(published.publishedTo)}.`;
-      },
-      `"${doc.title}" published.`
-    );
+    runAction(() => {
+      const published = archiveRepository.reviewSubmittedDocument(currentUser, doc.id, 'approve', {
+        publish: publishOptions,
+      });
+      return `"${doc.title}" published to ${destinationLabel(published.publishedTo)}.`;
+    }, `"${doc.title}" published.`);
 
   const handleDecline = (doc: AcademicDocumentRecord) =>
     runAction(() => {
@@ -843,50 +356,43 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     replaceInputRef.current?.click();
   };
 
+  const openOriginal = async (doc: AcademicDocumentRecord) => {
+    const ok = await downloadOriginalDocumentFile({
+      originalFileRefKey: doc.originalFileRef?.key,
+      originalFileName: doc.originalFileName,
+      mimeType: doc.mimeType,
+    });
+    if (!ok) setBannerError('The original file is not available on this device.');
+  };
+
   const canManage = (doc: AcademicDocumentRecord) =>
     isSuperAdmin || doc.submittedById === currentUser.id;
+
+  const inputClass =
+    'mt-1 w-full min-h-[40px] rounded-xl bg-white border border-[#1A1B20]/10 px-3 text-sm text-[#1A1B20]';
 
   return (
     <div className="space-y-6 page-enter">
       <SurfaceCard tone="white" className="p-5">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1D1E23] text-white">
-            {pendingCount > 0 ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <UploadCloud className="w-5 h-5" />
-            )}
-          </span>
-          <div className="min-w-0">
-            <h2 className="font-display text-base sm:text-lg font-bold text-[#1A1B20]">
-              Upload Documents
-            </h2>
-            <p className="mt-1 text-xs sm:text-sm text-[#505460] max-w-2xl">
-              Upload past questions, notes, DOCX files or ZIP archives. Each file shows as Pending
-              while it is converted into a typed document and cross-checked in the background, then
-              updates to Success.
-              {isSuperAdmin
-                ? ' Documents are sent to Past Questions or Materials automatically. Your own uploads go live straight away; choose where and who is alerted below.'
-                : ' You can edit, update or delete your uploads. Everything stays Pending until the Super Admin publishes it.'}
-            </p>
-          </div>
-        </div>
+        <h2 className="font-display text-base sm:text-lg font-bold text-[#1A1B20]">Upload documents</h2>
+        <p className="mt-1 text-sm text-[#1A1B20]">
+          Upload clean PDF, DOCX, text or image files. The original file is kept exactly as uploaded.
+        </p>
       </SurfaceCard>
 
       {bannerError && (
         <div
           role="alert"
-          className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-xs font-semibold text-[#B91C1C] flex items-center gap-2"
+          className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-3 text-sm font-semibold text-[#B91C1C] flex items-center gap-2"
         >
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>{bannerError}</span>
         </div>
       )}
-
       {notice && (
         <div
           role="status"
-          className="rounded-2xl bg-[#F0FDF4] border border-[#BBF7D0] px-4 py-3 text-xs font-semibold text-[#15803D] flex items-center gap-2"
+          className="rounded-2xl bg-[#F0FDF4] border border-[#BBF7D0] px-4 py-3 text-sm font-semibold text-[#15803D] flex items-center gap-2"
         >
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
@@ -894,118 +400,88 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
       )}
 
       <SurfaceCard tone="white" className="p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="h-10 w-10 rounded-xl bg-[#1D1E23] text-white flex items-center justify-center shrink-0">
-              <ScanLine className="w-5 h-5" />
-            </span>
-            <div>
-              <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1B20]">Scanner Workbench</h3>
-              <p className="mt-1 text-xs text-[#505460] max-w-2xl">
-                Automatically select the strongest available OCR and layout engine, then use secondary recognition when needed. This prioritizes complete editable text over preserving the uploaded image.
-              </p>
-            </div>
-          </div>
-          <span className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1 text-[10px] font-bold text-[#15803D]">
-            Automatic recognition enabled
-          </span>
-        </div>
-
-        <div className="space-y-2">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[#686C78]">Recognition engine</p>
-          <div className="flex flex-wrap gap-2">
-            {(
-              [
-                { value: 'tesseract', label: 'Local Tesseract fallback' },
-                { value: 'auto', label: ocrCaps?.surya?.available ? 'Auto · Surya + Local' : 'Auto · Smart' },
-                { value: 'surya', label: 'Surya OCR' },
-                { value: 'hybrid', label: 'Hybrid Verify' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                aria-pressed={ocrEngineMode === opt.value}
-                onClick={() => setOcrEngineMode(opt.value)}
-                className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
-                  ocrEngineMode === opt.value
-                    ? 'bg-[#1D1E23] text-white border-[#1D1E23]'
-                    : 'bg-white text-[#505460] border-[#1A1B20]/10 hover:bg-[#F6F7F9]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#F6F7F9] border border-[#1A1B20]/[0.08] px-3.5 py-3">
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-[#1A1B20]">Local-only test mode</p>
-            <p className="text-[11px] text-[#686C78]">
-              {localOnlyOcr
-                ? 'Remote Vision fallback is OFF. Recognition uses available local engines only.'
-                : 'Vision fallback is enabled when the server provides it.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={localOnlyOcr}
-            onClick={() => setLocalOnlyOcr((value) => !value)}
-            className={`relative h-7 w-12 rounded-full transition-colors ${localOnlyOcr ? 'bg-[#15803D]' : 'bg-[#A5AAB8]'}`}
-            aria-label="Toggle local-only OCR test mode"
-          >
-            <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${localOnlyOcr ? 'translate-x-6' : 'translate-x-1'}`} />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-          <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
-            <p className="font-semibold text-[#686C78]">Local Tesseract</p>
-            <p className="mt-1 font-bold text-[#15803D]">Ready · WASM OCR</p>
-          </div>
-          <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
-            <p className="font-semibold text-[#686C78]">Surya backend</p>
-            <p className={`mt-1 font-bold ${ocrCaps?.surya?.available ? 'text-[#15803D]' : ocrCaps ? 'text-[#92400E]' : 'text-[#686C78]'}`}>
-              {ocrCaps ? (ocrCaps.surya?.available ? 'Connected' : 'Not connected') : 'Checking capability…'}
-            </p>
-          </div>
-          <div className="rounded-xl border border-[#1A1B20]/[0.08] p-3">
-            <p className="font-semibold text-[#686C78]">Vision fallback</p>
-            <p className={`mt-1 font-bold ${localOnlyOcr ? 'text-[#15803D]' : ocrCaps?.vision?.available ? 'text-[#15803D]' : 'text-[#92400E]'}`}>
-              {localOnlyOcr ? 'Disabled by local-only mode' : ocrCaps?.vision?.available ? 'Connected' : 'Not connected'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {[
-            'Deskew + perspective',
-            'Shadow / fold correction',
-            'Otsu + Wolf thresholding',
-            'Curved-page dewarp',
-            'Weak-line re-reading',
-            'Word confidence voting',
-            'Math, fraction + table extraction',
-          ].map((feature) => (
-            <span key={feature} className="rounded-lg bg-[#F6F7F9] border border-[#1A1B20]/[0.07] px-2.5 py-1.5 text-[10px] font-semibold text-[#505460]">
-              {feature}
-            </span>
-          ))}
+        <h3 className="font-display text-sm sm:text-base font-bold text-[#1A1B20]">Document details</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="block text-sm font-semibold text-[#1A1B20]">
+            Type
+            <select
+              value={form.category}
+              onChange={(e) => setForm((p) => ({ ...p, category: e.target.value as AcademicDocCategory }))}
+              className={inputClass}
+            >
+              {(Object.keys(CATEGORY_LABELS) as AcademicDocCategory[]).map((cat) => (
+                <option key={cat} value={cat}>
+                  {CATEGORY_LABELS[cat]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-sm font-semibold text-[#1A1B20]">
+            Course code
+            <input
+              type="text"
+              value={form.courseCode}
+              onChange={(e) => setForm((p) => ({ ...p, courseCode: e.target.value }))}
+              placeholder="GST 101"
+              className={inputClass}
+            />
+          </label>
+          <label className="block text-sm font-semibold text-[#1A1B20]">
+            Course title
+            <input
+              type="text"
+              value={form.courseTitle}
+              onChange={(e) => setForm((p) => ({ ...p, courseTitle: e.target.value }))}
+              placeholder="Use of English"
+              className={inputClass}
+            />
+          </label>
+          <label className="block text-sm font-semibold text-[#1A1B20]">
+            Session
+            <input
+              type="text"
+              value={form.session}
+              onChange={(e) => setForm((p) => ({ ...p, session: e.target.value }))}
+              placeholder="2023/2024"
+              className={inputClass}
+            />
+          </label>
+          <label className="block text-sm font-semibold text-[#1A1B20]">
+            Level
+            <select
+              value={form.level}
+              onChange={(e) => setForm((p) => ({ ...p, level: e.target.value as StudentLevel }))}
+              className={inputClass}
+            >
+              {LEVEL_OPTIONS.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-sm font-semibold text-[#1A1B20]">
+            Semester
+            <select
+              value={form.semester}
+              onChange={(e) => setForm((p) => ({ ...p, semester: e.target.value as SemesterType }))}
+              className={inputClass}
+            >
+              {SEMESTER_OPTIONS.map((sem) => (
+                <option key={sem} value={sem}>
+                  {sem}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </SurfaceCard>
 
       {isSuperAdmin && (
         <SurfaceCard tone="white" className="p-5 space-y-4">
-          <div>
-            <h3 className="font-display text-sm font-bold text-[#1A1B20]">Publish settings</h3>
-            <p className="mt-0.5 text-xs text-[#505460]">
-              Used for your own uploads and for every Publish / Force publish button below.
-            </p>
-          </div>
+          <h3 className="font-display text-sm font-bold text-[#1A1B20]">Publish settings</h3>
           <div className="space-y-1.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#686C78]">Publish to</p>
+            <p className="text-sm font-bold text-[#1A1B20]">Publish to</p>
             <div className="flex flex-wrap gap-2">
               {DESTINATION_OPTIONS.map((opt) => (
                 <button
@@ -1016,21 +492,16 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                   className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
                     publishOptions.destination === opt.value
                       ? 'bg-[#1D1E23] text-white border-[#1D1E23]'
-                      : 'bg-white text-[#505460] border-[#1A1B20]/10'
+                      : 'bg-white text-[#1A1B20] border-[#1A1B20]/10'
                   }`}
                 >
                   {opt.label}
                 </button>
               ))}
             </div>
-            {publishOptions.destination === 'auto' && (
-              <p className="text-[11px] text-[#686C78]">
-                Past questions go to Past Questions; notes, materials and everything else go to Materials.
-              </p>
-            )}
           </div>
           <div className="space-y-1.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#686C78]">Send alert to</p>
+            <p className="text-sm font-bold text-[#1A1B20]">Send alert to</p>
             <div className="flex flex-wrap gap-2">
               {NOTIFY_OPTIONS.map((opt) => (
                 <button
@@ -1041,7 +512,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                   className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border ${
                     publishOptions.notify === opt.value
                       ? 'bg-[#1D1E23] text-white border-[#1D1E23]'
-                      : 'bg-white text-[#505460] border-[#1A1B20]/10'
+                      : 'bg-white text-[#1A1B20] border-[#1A1B20]/10'
                   }`}
                 >
                   {opt.label}
@@ -1061,251 +532,101 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
           const target = replaceTargetId;
           e.target.value = '';
           setReplaceTargetId(null);
-          if (file && target) void enqueueFiles([file], target);
+          if (file && target) void uploadFiles([file], target);
         }}
         className="hidden"
       />
 
-      <SurfaceCard tone="white" className="p-5">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
+      <SurfaceCard tone="white" className="p-5 sm:p-6">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.txt,.md,.csv"
+          onChange={(e) => {
+            if (e.target.files?.length) void uploadFiles(e.target.files);
+            e.target.value = '';
           }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            if (e.dataTransfer.files?.length) {
-              void enqueueFiles(e.dataTransfer.files);
-            }
-          }}
-          className={`rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
-            isDragging ? 'border-[#1D1E23] bg-[#EFF1F5]' : 'border-[#1A1B20]/15 bg-[#F6F7F9]'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.zip,.txt,.md,.csv"
-            onChange={(e) => {
-              if (e.target.files?.length) {
-                void enqueueFiles(e.target.files);
-              }
-              e.target.value = '';
-            }}
-            className="hidden"
-          />
+          className="hidden"
+        />
+        <div className="rounded-2xl border-2 border-dashed border-[#1A1B20]/15 bg-[#F6F7F9] p-8 text-center">
           <div className="mx-auto h-14 w-14 rounded-2xl bg-[#1D1E23] text-white flex items-center justify-center mb-3">
-            <UploadCloud className="w-6 h-6" />
+            {busy ? <Loader2 className="w-6 h-6 animate-spin" /> : <UploadCloud className="w-6 h-6" />}
           </div>
           <h3 className="font-display text-base sm:text-lg font-bold text-[#1A1B20]">
-            Drop documents here
+            {busy ? 'Uploading' : 'Choose files'}
           </h3>
-          <p className="text-xs sm:text-sm text-[#505460] mt-1 max-w-lg mx-auto">
-            PDF, PNG, JPG, WEBP, DOCX, ZIP, TXT, MD or CSV, up to 15 MB per file. Several files at once is fine.
-          </p>
+          <p className="text-sm text-[#1A1B20] mt-1">PDF, DOCX, TXT, PNG, JPG or WEBP, up to 15 MB each.</p>
           <div className="mt-5 flex justify-center">
             <TactileButton
               variant="dark"
               size="md"
               icon={<UploadCloud className="w-4 h-4" />}
-              disabled={restricted}
-              onClick={() => fileInputRef.current?.click()}
+              disabled={restricted || busy}
+              onClick={() => {
+                const problem = formProblem();
+                if (problem) {
+                  setBannerError(problem);
+                  return;
+                }
+                fileInputRef.current?.click();
+              }}
             >
               Choose files
             </TactileButton>
           </div>
         </div>
+
+        {outcomes.length > 0 && (
+          <ul className="mt-4 space-y-2">
+            {outcomes.map((o) => (
+              <li
+                key={o.id}
+                className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-sm ${
+                  o.ok
+                    ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                }`}
+              >
+                {o.ok ? (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                ) : (
+                  <XCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                )}
+                <span className="min-w-0 break-words">
+                  <span className="font-semibold">{o.fileName}</span>. {o.message}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </SurfaceCard>
 
-      {(visibleQueue.length > 0 || uploads.length > 0) && (
+      {uploads.length > 0 && (
         <SurfaceCard tone="white" className="p-5 space-y-4">
           <SectionHeadingBar
-            title={isSuperAdmin ? `All uploads (${visibleQueue.length + uploads.length})` : `Your uploads (${visibleQueue.length + uploads.length})`}
-            subtitle={pendingCount > 0 ? `${pendingCount} pending` : 'Everything is up to date'}
+            title={isSuperAdmin ? `All uploads (${uploads.length})` : `Your uploads (${uploads.length})`}
             icon={<FileText className="w-4 h-4" />}
           />
-
-          {queue.some(item => item.status === 'processing') && (
-            <div className="sticky top-2 z-20 rounded-xl border border-neutral-200 bg-white/95 p-3 shadow-md backdrop-blur">
-              {queue.filter(item => item.status === 'processing').map(item => (
-                <div key={item.id} className="space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-neutral-800">
-                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                      <span className="truncate">{item.fileName} · Reconstructing document</span>
-                    </span>
-                    <span className="shrink-0 text-xs font-bold tabular-nums text-neutral-700">
-                      {typeof item.matchingAccuracy === 'number'
-                        ? `Text match confidence · ${item.matchingAccuracy}%`
-                        : `Scanning · ${Math.max(0, Math.min(99, item.progressPercent ?? 5))}%`}
-                    </span>
-                  </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-neutral-100">
-                    <div className="h-full rounded-full bg-neutral-800 transition-all duration-300"
-                      style={{ width: `${Math.max(5, Math.min(100, item.progressPercent ?? 5))}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
           <div className="space-y-3">
-            {visibleQueue.map((item) => {
-              const isPending =
-                item.status === 'processing' ||
-                item.status === 'queued' ||
-                (!isSuperAdmin && (item.status === 'failed' || item.status === 'cancelled'));
-              return (
-                <div
-                  key={item.id}
-                  className="rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] p-4 flex flex-wrap items-center justify-between gap-3"
-                >
-                  <div className="flex items-start gap-3 min-w-[220px] flex-1">
-                    <div className="h-10 w-10 rounded-xl bg-white border border-[#1A1B20]/10 flex items-center justify-center shrink-0">
-                      {isPending ? (
-                        <Clock className="w-5 h-5 text-[#92400E]" />
-                      ) : (
-                        <XCircle className="w-5 h-5 text-[#B91C1C]" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-display text-sm font-bold text-[#1A1B20] truncate">
-                          {item.fileName}
-                        </p>
-                        <span className="font-mono-tabular text-[11px] text-[#686C78]">
-                          {formatBytes(item.sizeBytes)}
-                        </span>
-                        {item.parentZipName && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[#ECEEF3] px-2 py-0.5 text-[10px] font-semibold text-[#505460]">
-                            <Archive className="w-3 h-3" />
-                            {item.parentZipName}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-xs text-[#505460]">
-                        {item.stageLabel}
-                        {item.totalPages && item.currentPage
-                          ? ` · Page ${item.currentPage} of ${item.totalPages}`
-                          : ''}
-                        {typeof item.ocrProgress === 'number' && item.stage === 'ocr'
-                          ? ` · OCR ${item.ocrProgress}%`
-                          : ''}
-                      </p>
-                      {item.preprocessingStatus && item.status === 'processing' && (
-                        <p className="mt-0.5 text-[11px] text-[#686C78]">
-                          Preprocessing: {item.preprocessingStatus}
-                        </p>
-                      )}
-                      {item.status === 'processing' && (
-                        <div className="mt-2 w-full max-w-xs h-1.5 rounded-full bg-white border border-[#1A1B20]/10 overflow-hidden">
-                          <div
-                            className="h-full bg-[#1D1E23] transition-all duration-200"
-                            style={{ width: `${Math.max(8, item.progressPercent ?? 12)}%` }}
-                          />
-                        </div>
-                      )}
-                      {isSuperAdmin && item.error && (
-                        <p className="mt-1 text-xs font-medium text-[#B91C1C]">{item.error}</p>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
-                        isPending
-                          ? 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
-                          : 'bg-[#FEE2E2] text-[#B91C1C] border-[#FECACA]'
-                      }`}
-                    >
-                      {item.status === 'processing'
-                        ? `${item.progressPercent ?? 10}%`
-                        : isPending
-                          ? 'Pending'
-                          : 'Failed'}
-                    </span>
-                    {(item.status === 'processing' || item.status === 'queued') && (
-                      <TactileButton
-                        variant="light"
-                        size="sm"
-                        onClick={() => handleCancelQueueItem(item)}
-                      >
-                        Cancel
-                      </TactileButton>
-                    )}
-                    {!isPending && item.inputFile && (
-                      <TactileButton
-                        variant="dark"
-                        size="sm"
-                        icon={<RotateCcw className="w-3.5 h-3.5" />}
-                        onClick={() => handleRetryItem(item)}
-                      >
-                        Retry
-                      </TactileButton>
-                    )}
-                    {!isPending && (
-                      <button
-                        type="button"
-                        aria-label={`Dismiss ${item.fileName}`}
-                        onClick={() => handleRemoveItem(item.id)}
-                        className="h-9 w-9 rounded-xl bg-white border border-[#1A1B20]/10 text-[#686C78] hover:text-[#B91C1C] flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-
             {uploads.map((doc) => {
               const status = uploadStatus(doc, isSuperAdmin);
               const canView = isSuperAdmin || status.label !== 'Pending';
               const isPublished = doc.publicationStatus === 'published';
               return (
-                <div
-                  key={doc.id}
-                  className="rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] p-4 space-y-3"
-                >
+                <div key={doc.id} className="rounded-2xl border border-[#1A1B20]/10 bg-[#F6F7F9] p-4 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-[220px] flex-1">
-                      <p className="font-display text-sm font-bold text-[#1A1B20] truncate">
-                        {doc.title}
+                      <p className="font-display text-sm font-bold text-[#1A1B20] truncate">{doc.title}</p>
+                      <p className="text-sm text-[#1A1B20] mt-0.5">
+                        {doc.courseCode}, {doc.schoolCode}, {doc.session}, {doc.pageCount} page
+                        {doc.pageCount === 1 ? '' : 's'}, {formatBytes(doc.fileSizeBytes)}
+                        {isSuperAdmin ? `, by ${doc.submittedByName}` : ''}
                       </p>
-                      <p className="text-xs text-[#505460] mt-0.5">
-                        {doc.courseCode} · {doc.schoolCode} · {doc.pageCount} page
-                        {doc.pageCount === 1 ? '' : 's'}
-                        {doc.pages.length > 0 &&
-                          ` (${doc.pages.filter((p) => p.processingStatus !== 'failed').length}/${doc.pages.length} extracted)`}
-                        {doc.averageOcrConfidence !== null &&
-                          ` · OCR ${doc.averageOcrConfidence}%`}
-                        {isSuperAdmin ? ` · by ${doc.submittedByName}` : ''}
-                      </p>
-                      <p className="text-xs text-[#686C78] mt-1">{status.note}</p>
-                      {doc.unprocessedPages && doc.unprocessedPages.length > 0 && (
-                        <p className="text-[11px] font-semibold text-[#92400E] mt-1">
-                          Unprocessed pages ({doc.unprocessedPages[0]}–{doc.unprocessedPages[doc.unprocessedPages.length - 1]}) exceeded page limit.
-                        </p>
-                      )}
-                      {doc.extractionWarnings && doc.extractionWarnings.length > 0 && (
-                        <p className="text-[11px] text-[#92400E] mt-1">
-                          {doc.extractionWarnings[0]}
-                        </p>
-                      )}
+                      <p className="text-sm text-[#1A1B20] mt-1">{status.note}</p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {doc.extractionQualityStatus && (
-                        <span
-                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${qualityBadge(doc.extractionQualityStatus).toneClass}`}
-                        >
-                          {qualityBadge(doc.extractionQualityStatus).label}
-                        </span>
-                      )}
-                      <span
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${status.toneClass}`}
-                      >
+                      <span className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${status.toneClass}`}>
                         {status.label}
                       </span>
                       {canView && (
@@ -1313,10 +634,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                           variant="light"
                           size="sm"
                           icon={<Eye className="w-3.5 h-3.5" />}
-                          onClick={() => {
-                            setPreviewMode('extracted');
-                            setPreviewRecord(doc);
-                          }}
+                          onClick={() => setPreviewRecord(doc)}
                         >
                           View
                         </TactileButton>
@@ -1364,7 +682,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                         variant="light"
                         size="sm"
                         icon={<UploadCloud className="w-3.5 h-3.5" />}
-                        disabled={restricted}
+                        disabled={restricted || busy}
                         onClick={() => startReplace(doc)}
                       >
                         Update
@@ -1401,7 +719,7 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                   {canManage(doc) && confirmDeleteId === doc.id && (
                     <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2">
                       <AlertTriangle className="w-4 h-4 text-[#B91C1C] shrink-0" />
-                      <span className="text-xs font-semibold text-[#B91C1C] flex-1 min-w-[160px]">
+                      <span className="text-sm font-semibold text-[#B91C1C] flex-1 min-w-[160px]">
                         Delete this document permanently?
                       </span>
                       <TactileButton variant="dark" size="sm" onClick={() => handleDelete(doc)}>
@@ -1416,108 +734,35 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         </SurfaceCard>
       )}
 
-      {/* Text-first document preview. The source image is optional and never used as the extracted output. */}
       <DetailDialog
         open={Boolean(previewRecord)}
         onClose={() => setPreviewRecord(null)}
-        title={previewRecord?.title ?? 'Document Preview'}
-        subtitle={
-          previewRecord
-            ? `${previewRecord.courseCode} · ${previewRecord.pageCount} page(s)`
-            : undefined
-        }
+        title={previewRecord?.title ?? 'Document'}
+        subtitle={previewRecord ? `${previewRecord.courseCode}, ${previewRecord.pageCount} page(s)` : undefined}
         icon={<FileText className="w-4 h-4" />}
-        maxWidthClass="max-w-[96vw]"
-        maxHeightClass="max-h-[94dvh]"
+        maxWidthClass="max-w-3xl"
+        maxHeightClass="max-h-[90dvh]"
         footer={null}
       >
         {previewRecord && (
           <div className="space-y-4">
-            <div className="flex items-center justify-center gap-2 border-b border-[#1A1B20]/10 pb-3">
-              <button
-                type="button"
-                onClick={() => setPreviewMode('extracted')}
-                aria-pressed={previewMode === 'extracted'}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                  previewMode === 'extracted'
-                    ? 'bg-[#1D1E23] text-white'
-                    : 'bg-[#F6F7F9] text-[#505460] border border-[#1A1B20]/10'
-                }`}
-              >
-                Extracted View
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewMode('optimized')}
-                aria-pressed={previewMode === 'optimized'}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                  previewMode === 'optimized'
-                    ? 'bg-[#1D1E23] text-white'
-                    : 'bg-[#F6F7F9] text-[#505460] border border-[#1A1B20]/10'
-                }`}
-              >
-                Original
-              </button>
-            </div>
-
-            <div className={previewMode === 'optimized' ? 'space-y-5' : 'hidden'}>
-              <div className="space-y-5">
-                              {previewRecord.pages.length > 0 ? (
-                                previewRecord.pages.map((pg) => {
-                                  const source = sanitizeSafeUrl(
-                                    pg.originalPageImageUrl || pg.renderedPreviewUrl || previewRecord.optimizedPreviewUrl
-                                  );
-                                  return source ? (
-                                    <div
-                                      key={pg.pageNumber}
-                                      className="mx-auto max-w-[1200px] bg-white border border-[#D9DCE3] shadow-sm p-2"
-                                    >
-                                      <img
-                                        src={source}
-                                        alt={`Original page ${pg.pageNumber}`}
-                                        className="w-full h-auto object-contain"
-                                      />
-                                    </div>
-                                  ) : null;
-                                })
-                              ) : sanitizeSafeUrl(previewRecord.optimizedPreviewUrl) ? (
-                                <img
-                                  src={sanitizeSafeUrl(previewRecord.optimizedPreviewUrl)}
-                                  alt={`Original of ${previewRecord.title}`}
-                                  className="mx-auto w-full max-w-[1200px] h-auto bg-white border border-[#D9DCE3] shadow-sm"
-                                />
-                              ) : (
-                                <p className="text-center text-sm text-[#686C78] py-10">
-                                  Original file preview is unavailable.
-                                </p>
-                              )}
-                            </div>
-            </div>
-            <div className={previewMode === 'extracted' ? 'space-y-6' : 'hidden'}>
-              <div className="space-y-6">
-                              {previewRecord.pages.length > 0 ? (
-                                previewRecord.pages.map((pg) => (
-                                  <EditableDocumentCanvas key={pg.pageNumber} page={pg} />
-                                ))
-                              ) : (
-                                <EditableDocumentCanvas
-                                  page={{
-                                    pageNumber: 1,
-                                    text: previewRecord.extractedText,
-                                    wordCount: previewRecord.extractedText.split(/\s+/).filter(Boolean).length,
-                                    pageWidth: 794,
-                                    pageHeight: 1123,
-                                    ocrApplied: false,
-                                    ocrConfidence: null,
-                                    diagrams: previewRecord.diagrams,
-                                    tables: previewRecord.tables,
-                                    formulas: previewRecord.formulas,
-                                    warnings: [],
-                                  }}
-                                />
-                              )}
-                            </div>
-            </div>
+            <TactileButton
+              variant="light"
+              size="sm"
+              icon={<Download className="w-3.5 h-3.5" />}
+              onClick={() => void openOriginal(previewRecord)}
+            >
+              Download original
+            </TactileButton>
+            {previewRecord.extractedText.trim() ? (
+              <pre className="whitespace-pre-wrap break-words text-sm text-[#1A1B20] font-sans">
+                {previewRecord.extractedText}
+              </pre>
+            ) : (
+              <p className="text-sm text-[#1A1B20]">
+                No text was read from this file. The original is stored unchanged.
+              </p>
+            )}
           </div>
         )}
       </DetailDialog>
@@ -1526,11 +771,6 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
         open={Boolean(editingDoc)}
         onClose={() => setEditingDoc(null)}
         title="Edit document"
-        subtitle={
-          isSuperAdmin
-            ? 'Changes apply right away. Only the School Admin who uploaded it is alerted.'
-            : 'After you update, this document shows Pending until the Super Admin verifies it.'
-        }
         icon={<Pencil className="w-5 h-5" />}
         footer={
           <div className="flex justify-end gap-2">
@@ -1549,26 +789,26 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
               ['Title', 'title'],
               ['Course code', 'courseCode'],
               ['Course title', 'courseTitle'],
-              ['Session (e.g. 2023/2024)', 'session'],
+              ['Session (2023/2024)', 'session'],
             ] as const
           ).map(([label, key]) => (
-            <label key={key} className="block text-xs font-semibold text-[#505460]">
+            <label key={key} className="block text-sm font-semibold text-[#1A1B20]">
               {label}
               <input
                 type="text"
                 value={editForm[key]}
                 onChange={(e) => setEditForm((prev) => ({ ...prev, [key]: e.target.value }))}
-                className="mt-1 w-full min-h-[40px] rounded-xl bg-white border border-[#1A1B20]/10 px-3 text-sm text-[#1A1B20]"
+                className={inputClass}
               />
             </label>
           ))}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <label className="block text-xs font-semibold text-[#505460]">
+            <label className="block text-sm font-semibold text-[#1A1B20]">
               Level
               <select
                 value={editForm.level}
                 onChange={(e) => setEditForm((prev) => ({ ...prev, level: e.target.value as StudentLevel }))}
-                className="mt-1 w-full min-h-[40px] rounded-xl bg-white border border-[#1A1B20]/10 px-2 text-sm text-[#1A1B20]"
+                className={inputClass}
               >
                 {LEVEL_OPTIONS.map((lvl) => (
                   <option key={lvl} value={lvl}>
@@ -1577,14 +817,12 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                 ))}
               </select>
             </label>
-            <label className="block text-xs font-semibold text-[#505460]">
+            <label className="block text-sm font-semibold text-[#1A1B20]">
               Semester
               <select
                 value={editForm.semester}
-                onChange={(e) =>
-                  setEditForm((prev) => ({ ...prev, semester: e.target.value as SemesterType }))
-                }
-                className="mt-1 w-full min-h-[40px] rounded-xl bg-white border border-[#1A1B20]/10 px-2 text-sm text-[#1A1B20]"
+                onChange={(e) => setEditForm((prev) => ({ ...prev, semester: e.target.value as SemesterType }))}
+                className={inputClass}
               >
                 {SEMESTER_OPTIONS.map((sem) => (
                   <option key={sem} value={sem}>
@@ -1593,14 +831,12 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
                 ))}
               </select>
             </label>
-            <label className="block text-xs font-semibold text-[#505460]">
+            <label className="block text-sm font-semibold text-[#1A1B20]">
               Type
               <select
                 value={editForm.category}
-                onChange={(e) =>
-                  setEditForm((prev) => ({ ...prev, category: e.target.value as AcademicDocCategory }))
-                }
-                className="mt-1 w-full min-h-[40px] rounded-xl bg-white border border-[#1A1B20]/10 px-2 text-sm text-[#1A1B20]"
+                onChange={(e) => setEditForm((prev) => ({ ...prev, category: e.target.value as AcademicDocCategory }))}
+                className={inputClass}
               >
                 {(Object.keys(CATEGORY_LABELS) as AcademicDocCategory[]).map((cat) => (
                   <option key={cat} value={cat}>

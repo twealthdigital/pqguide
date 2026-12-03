@@ -10,13 +10,11 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/auth.test.ts tests/documentIntelligence.test.ts tests/scrollLock.test.ts tests/ocrBenchmark.test.ts tests/advancedScannerModules.test.ts tests/layoutReconstruction.test.ts tests/suryaAndAcademicParser.test.ts tests/visualFidelityAndRealExams.test.ts tests/stabilityAudit.test.ts tests/replicaFidelity.test.ts tests/batch2Guards.test.ts tests/pageFlowLayout.test.ts tests/geminiVision.test.ts tests/aiAccess.test.ts tests/noStudentAiChat.test.ts tests/noAdminAiChat.test.ts tests/superAdminAiInterface.test.ts tests/platformSnapshot.test.ts tests/platformKnowledge.test.ts tests/platformAnalysis.test.ts tests/aiActions.test.ts tests/academicAiIndependence.test.ts"
+    "test": "tsx --test tests/auth.test.ts tests/documentIntelligence.test.ts tests/scrollLock.test.ts tests/aiAccess.test.ts tests/noStudentAiChat.test.ts tests/noAdminAiChat.test.ts tests/superAdminAiInterface.test.ts tests/platformSnapshot.test.ts tests/platformKnowledge.test.ts tests/platformAnalysis.test.ts tests/aiActions.test.ts tests/academicAiIndependence.test.ts tests/academicQuestionParser.test.ts tests/documentIntake.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
     "@tailwindcss/vite": "^4.3.3",
-    "@tesseract.js-data/eng": "^1.0.0",
-    "@tesseract.js-data/yor": "^1.0.0",
     "@types/katex": "^0.16.8",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-react": "^6.1.1",
@@ -24,21 +22,19 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "jspdf": "^4.2.1",
-    "jsqr": "^1.4.0",
     "jszip": "^3.10.2",
     "katex": "^0.19.1",
     "lucide-react": "^0.546.0",
+    "mathlive": "^0.111.4",
     "motion": "^12.23.24",
     "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "sharp": "^0.35.5",
-    "tesseract.js": "^7.0.0",
-    "vite": "^8.3.0",
-    "mathlive": "^0.111.4"
+    "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -46,7 +42,6 @@
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

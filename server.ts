@@ -3,7 +3,6 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import {
-  createDocumentHttpHandlers,
   createOtpHttpHandlers,
   createSuperAdminHttpHandlers,
 } from './server/httpAdapter.ts';
@@ -26,7 +25,6 @@ export function createApiApp(deps?: OtpEngineDeps, options?: { aiChatModel?: AiC
   });
 
   app.use('/api/auth', express.json({ limit: '64kb' }));
-  app.use('/api/documents', express.json({ limit: '8mb' }));
   app.use('/api/repo', express.json({ limit: '256kb' }));
   app.use('/api/ai', express.json({ limit: '192kb' }));
 
@@ -39,9 +37,6 @@ export function createApiApp(deps?: OtpEngineDeps, options?: { aiChatModel?: AiC
         createSuperAdminEngine({ ...deps, otpEngine })
       )
     : createSuperAdminHttpHandlers();
-  const documentHandlers = deps
-    ? createDocumentHttpHandlers()
-    : createDocumentHttpHandlers();
   const repoFlowHandlers = createRepoFlowHandlers();
   const aiEngine = deps
     ? createSuperAdminEngine({ ...deps, otpEngine })
@@ -111,38 +106,6 @@ export function createApiApp(deps?: OtpEngineDeps, options?: { aiChatModel?: AiC
 
   app.post('/api/auth/super-admin/reset-password', (req: Request, res: Response) => {
     void superAdminHandlers.handleResetPassword(req, res);
-  });
-
-  app.get('/api/documents/ocr-capabilities', (req: Request, res: Response) => {
-    void documentHandlers.handleOcrCapabilities(req, res);
-  });
-
-  app.post('/api/documents/surya-ocr', (req: Request, res: Response) => {
-    void documentHandlers.handleSuryaOcr(req, res);
-  });
-
-  app.post('/api/documents/handwriting-ocr', (req: Request, res: Response) => {
-    void documentHandlers.handleHandwritingOcr(req, res);
-  });
-
-  app.post('/api/documents/vision-ocr', (req: Request, res: Response) => {
-    void documentHandlers.handleVisionOcr(req, res);
-  });
-
-  app.post('/api/documents/pix2text-formula', (req: Request, res: Response) => {
-    void documentHandlers.handlePix2TextFormula(req, res);
-  });
-
-  app.post('/api/documents/pix2text-detect', (req: Request, res: Response) => {
-    void documentHandlers.handlePix2TextDetect(req, res);
-  });
-
-  app.post('/api/documents/validate', (req: Request, res: Response) => {
-    void documentHandlers.handleValidate(req, res);
-  });
-
-  app.post('/api/documents/cross-check', (req: Request, res: Response) => {
-    void documentHandlers.handleCrossCheck(req, res);
   });
 
   app.get('/api/repo/status', (req: Request, res: Response) => {

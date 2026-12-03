@@ -56,8 +56,7 @@ import {
   SEED_SCHOOLS,
   SEED_SESSIONS,
 } from '../data/seedCatalog';
-import { rebuildPagesFromEditedText } from './intelligence/layoutReconstructor';
-import { extractQuestionsFromText } from './intelligence/structuredParser';
+import { extractQuestionsFromText } from './intake/questionText';
 import { localStore } from './storage/localStore';
 
 const STORAGE_KEY = 'pqguide_aaua_store_v1';
@@ -2308,7 +2307,7 @@ class ArchiveRepository {
     });
   }
 
-  submitScannedDocument(
+  submitAcademicDocument(
     actor: AuthenticatedUser | null | undefined,
     payload: {
       id?: string;
@@ -2333,17 +2332,17 @@ class ArchiveRepository {
       extractedText: string;
       summary: string;
       headings: string[];
-      pages: AcademicDocumentRecord['pages'];
-      diagrams: AcademicDocumentRecord['diagrams'];
-      tables: AcademicDocumentRecord['tables'];
-      formulas: AcademicDocumentRecord['formulas'];
-      qrCodesFound: AcademicDocumentRecord['qrCodesFound'];
-      averageOcrConfidence: number | null;
+      pages?: AcademicDocumentRecord['pages'];
+      diagrams?: AcademicDocumentRecord['diagrams'];
+      tables?: AcademicDocumentRecord['tables'];
+      formulas?: AcademicDocumentRecord['formulas'];
+      qrCodesFound?: AcademicDocumentRecord['qrCodesFound'];
+      averageOcrConfidence?: number | null;
       extractionQualityStatus?: AcademicDocumentRecord['extractionQualityStatus'];
       processedPages?: number[];
       unprocessedPages?: number[];
       extractionWarnings?: string[];
-      deterministicChecks: AcademicDocumentRecord['deterministicChecks'];
+      deterministicChecks?: AcademicDocumentRecord['deterministicChecks'];
       aiFindings?: AcademicDocumentRecord['aiFindings'];
       decision: AcademicDocumentRecord['decision'];
       riskLevel: AcademicDocumentRecord['riskLevel'];
@@ -2452,7 +2451,7 @@ class ArchiveRepository {
       tables: (payload.tables ?? []).slice(0, 16),
       formulas: (payload.formulas ?? []).slice(0, 32),
       qrCodesFound: payload.qrCodesFound ?? [],
-      averageOcrConfidence: payload.averageOcrConfidence,
+      averageOcrConfidence: payload.averageOcrConfidence ?? null,
       ocrEngineSummary: (() => {
         const engines = Array.from(
           new Set((payload.pages ?? []).map((pg) => pg.ocrEngineUsed).filter(Boolean))
@@ -3188,10 +3187,8 @@ class ArchiveRepository {
         patch.extractedText !== undefined
           ? sanitizePlainText(patch.extractedText, 120_000)
           : existing.extractedText,
-      pages:
-        patch.extractedText !== undefined
-          ? rebuildPagesFromEditedText(existing.pages, patch.extractedText)
-          : existing.pages,
+      // Editing the text replaces the text only. Pages are no longer reconstructed.
+      pages: patch.extractedText !== undefined ? [] : existing.pages,
       updatedAt: now,
       processingHistory: [
         ...existing.processingHistory,

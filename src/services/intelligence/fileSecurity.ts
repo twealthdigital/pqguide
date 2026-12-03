@@ -1,14 +1,14 @@
 import { sanitizeFileName } from '../../core/security';
 import type { AcademicDocFormat } from '../../core/types';
 
-export const MAX_SCANNER_FILE_BYTES = 15 * 1024 * 1024; // 15 MB per file
-export const MAX_SCANNER_BATCH_FILES = 15;
+export const MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024; // 15 MB per file
+export const MAX_UPLOAD_BATCH_FILES = 15;
 export const MAX_PDF_PAGES = 40;
 export const MAX_ZIP_ENTRIES = 35;
 export const MAX_ZIP_UNCOMPRESSED_BYTES = 30 * 1024 * 1024; // 30 MB expanded limit
 export const MAX_ZIP_COMPRESSION_RATIO = 85;
 
-export const ALLOWED_SCANNER_EXTENSIONS = new Set([
+export const ALLOWED_UPLOAD_EXTENSIONS = new Set([
   'pdf',
   'png',
   'jpg',
@@ -21,7 +21,7 @@ export const ALLOWED_SCANNER_EXTENSIONS = new Set([
   'csv',
 ]);
 
-export const BLOCKED_SCANNER_EXTENSIONS = new Set([
+export const BLOCKED_UPLOAD_EXTENSIONS = new Set([
   'svg',
   'svgz',
   'html',
@@ -106,7 +106,7 @@ export function isSafeZipEntryPath(entryPath: string): {
   if (!baseName) {
     return { safe: false, baseName: '', extension: '', reason: 'Invalid archive entry filename.' };
   }
-  if (BLOCKED_SCANNER_EXTENSIONS.has(extension)) {
+  if (BLOCKED_UPLOAD_EXTENSIONS.has(extension)) {
     return {
       safe: false,
       baseName,
@@ -137,7 +137,7 @@ export function validateMagicAndSecurity(params: {
   }
 
   const extension = getExtension(safeFileName);
-  if (!extension || BLOCKED_SCANNER_EXTENSIONS.has(extension)) {
+  if (!extension || BLOCKED_UPLOAD_EXTENSIONS.has(extension)) {
     return {
       valid: false,
       safeFileName,
@@ -148,7 +148,7 @@ export function validateMagicAndSecurity(params: {
     };
   }
 
-  if (!ALLOWED_SCANNER_EXTENSIONS.has(extension)) {
+  if (!ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
     return {
       valid: false,
       safeFileName,
@@ -171,7 +171,7 @@ export function validateMagicAndSecurity(params: {
     };
   }
 
-  if (bytes.byteLength > MAX_SCANNER_FILE_BYTES) {
+  if (bytes.byteLength > MAX_UPLOAD_FILE_BYTES) {
     return {
       valid: false,
       safeFileName,

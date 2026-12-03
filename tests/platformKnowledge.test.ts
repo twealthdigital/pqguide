@@ -78,10 +78,10 @@ describe('Step 6: knowledge matches the real code', () => {
     assert.match(read('src', 'core', 'performanceStore.ts'), /localStorage/);
   });
 
-  test('claim: no central platform database (server exposes only auth, documents, repo, ai)', () => {
+  test('claim: no central platform database (server exposes only auth, repo, ai)', () => {
     const server = read('server.ts');
     const prefixes = new Set([...server.matchAll(/['"`]\/api\/([a-z-]+)/g)].map((m) => m[1]));
-    assert.deepEqual([...prefixes].sort(), ['ai', 'auth', 'documents', 'repo']);
+    assert.deepEqual([...prefixes].sort(), ['ai', 'auth', 'repo']);
   });
 
   test('states the read-only limit and the no-invention rule', () => {

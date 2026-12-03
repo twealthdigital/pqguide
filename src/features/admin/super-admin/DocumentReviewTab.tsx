@@ -17,10 +17,9 @@ import type {
   DetailedAcademicCategory,
 } from '../../../core/types';
 import { sanitizeSafeUrl } from '../../../core/security';
-import { mapDetailedToLegacyCategory } from '../../../services/intelligence/documentClassifier';
+import { mapDetailedToLegacyCategory } from '../../../services/intake/documentCategories';
 import { archiveRepository, type AppStoreState } from '../../../services/archiveRepository';
 import { SuperAdminIntelligenceSuite } from '../../../components/academic/AcademicContentRenderer';
-import { EditableDocumentCanvas } from '../../../components/academic/EditableDocumentCanvas';
 import {
   DetailDialog,
   SearchField,
@@ -400,30 +399,18 @@ export const DocumentReviewTab: React.FC<DocumentReviewTabProps> = ({
                   </div>
                 </div>
 
-                {selectedDoc.unprocessedPages && selectedDoc.unprocessedPages.length > 0 && (
-                  <div className="rounded-xl bg-[#FEF3C7] border border-[#FDE68A] px-3 py-2 text-xs font-semibold text-[#92400E]">
-                    Pages {selectedDoc.unprocessedPages[0]}–{selectedDoc.unprocessedPages[selectedDoc.unprocessedPages.length - 1]} were beyond the safety page limit and were not scanned.
-                  </div>
-                )}
-                {selectedDoc.pages.length > 0 ? (
-                  <div className="space-y-6">
-                    {selectedDoc.pages.map((pg) => (
-                      <EditableDocumentCanvas key={pg.pageNumber} page={pg} />
-                    ))}
-                  </div>
-                ) : (
-                  <EditableDocumentCanvas page={{
-                    pageNumber: 1,
-                    text: selectedDoc.extractedText || '',
-                    wordCount: (selectedDoc.extractedText || '').split(/\s+/).filter(Boolean).length,
-                    ocrApplied: false,
-                    ocrConfidence: selectedDoc.averageOcrConfidence,
-                    diagrams: selectedDoc.diagrams,
-                    tables: selectedDoc.tables,
-                    formulas: selectedDoc.formulas,
-                    warnings: [],
-                  }} />
-                )}
+                <div className="rounded-2xl border border-[#1A1B20]/10 bg-white p-4 space-y-2">
+                  <p className="text-xs font-bold text-[#1A1B20]">
+                    Text read from the file ({selectedDoc.pageCount} page{selectedDoc.pageCount === 1 ? '' : 's'})
+                  </p>
+                  {selectedDoc.extractedText.trim() ? (
+                    <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words text-xs text-[#1A1B20] font-sans">
+                      {selectedDoc.extractedText}
+                    </pre>
+                  ) : (
+                    <p className="text-xs text-[#1A1B20]">No text was read from this file. The original is stored unchanged.</p>
+                  )}
+                </div>
 
                 <SuperAdminIntelligenceSuite
                   doc={selectedDoc}
