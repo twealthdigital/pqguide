@@ -1,4 +1,5 @@
 import { validateAcademicContext, type AcademicContext } from '../core/academicContext';
+import { ensureMaterialKnowledge } from './intelligence/materialKnowledge';
 import {
   checkOfficialUploadAuthority,
   type OfficialUploadKind,
@@ -150,13 +151,15 @@ const RETIRED_SEED_DOC_IDS = new Set([
 ]);
 
 function normalizeMaterial(m: StudyMaterial): StudyMaterial {
-  return {
+  const base: StudyMaterial = {
     ...m,
     schoolId: m.schoolId ?? 'sch-aaua',
     schoolCode: m.schoolCode ?? 'AAUA',
     status: m.status === 'draft' ? 'draft' : 'published',
     attachmentPreviewUrl: sanitizeSafeUrl(m.attachmentPreviewUrl),
   };
+  // Understand the material once; reused while its text is unchanged.
+  return { ...base, knowledge: ensureMaterialKnowledge(base) };
 }
 
 function mergeSiteCms(raw?: Partial<SiteCmsConfig> | null): SiteCmsConfig {
@@ -1092,6 +1095,7 @@ class ArchiveRepository {
       uploadedBy: sanitizeSingleLine(actor.fullName, 120),
       uploadedAt: material.uploadedAt || new Date().toISOString(),
     };
+    normalized.knowledge = ensureMaterialKnowledge(normalized);
 
     this.update((prev) => ({
       ...prev,
@@ -1191,6 +1195,7 @@ class ArchiveRepository {
       status: nextStatus === 'draft' ? 'draft' : 'published',
       updatedAt: new Date().toISOString(),
     };
+    updated.knowledge = ensureMaterialKnowledge(updated);
 
     const action: AuditActionType =
       patch.status && patch.status !== (existing.status ?? 'published')

@@ -82,6 +82,92 @@ export interface MaterialSection {
 }
 
 /**
+ * What the platform understood from the readable text of a study material.
+ * Everything here is read from the material itself; nothing is invented. Each
+ * entry carries the heading of the section it came from so it can be traced.
+ */
+export interface MaterialDefinition {
+  term: string;
+  definition: string;
+  section: string;
+}
+
+export interface MaterialFormula {
+  expression: string;
+  name?: string;
+  section: string;
+}
+
+export interface MaterialExplanation {
+  kind: 'explanation' | 'example' | 'reason';
+  topic: string;
+  text: string;
+}
+
+export interface MaterialConcept {
+  term: string;
+  /** Times the term appears in the material. */
+  mentions: number;
+  /** Relative weight, 0 to 1, within this material. */
+  weight: number;
+  defined: boolean;
+  inHeading: boolean;
+}
+
+export interface MaterialTopic {
+  name: string;
+  /** 1 for a main topic, 2 or more for a sub-topic. */
+  depth: number;
+  parent?: string;
+  summary: string;
+  keywords: string[];
+  definitionCount: number;
+  formulaCount: number;
+  wordCount: number;
+}
+
+export type MaterialRelationType =
+  | 'part_of'
+  | 'defined_in'
+  | 'uses_formula'
+  | 'related_to'
+  | 'builds_on';
+
+export interface MaterialRelationship {
+  from: string;
+  to: string;
+  type: MaterialRelationType;
+  /** The sentence or heading that supports the link, when there is one. */
+  evidence?: string;
+}
+
+export interface MaterialImportantSection {
+  heading: string;
+  score: number;
+  /** Plain reasons taken from what the section actually contains. */
+  reasons: string[];
+}
+
+export interface MaterialKnowledge {
+  version: number;
+  analyzedAt: string;
+  /** Fingerprint of the text analysed, so stale results can be detected. */
+  textFingerprint: string;
+  /** False when the material had too little readable text to analyse. */
+  readable: boolean;
+  wordCount: number;
+  sectionCount: number;
+  topics: MaterialTopic[];
+  concepts: MaterialConcept[];
+  definitions: MaterialDefinition[];
+  formulas: MaterialFormula[];
+  explanations: MaterialExplanation[];
+  relationships: MaterialRelationship[];
+  importantSections: MaterialImportantSection[];
+  notes: string[];
+}
+
+/**
  * Dedicated data model for Study Materials / Reading Guides.
  * Intentionally separated from PastQuestionDoc so guides, uploaded lecture notes,
  * and structured study sections follow their own lifecycle.
@@ -104,6 +190,8 @@ export interface StudyMaterial {
   extractedText?: string;
   attachmentPreviewUrl?: string;
   reconstructedPages?: ExtractedPageContent[];
+  /** Topics, definitions, formulas and more, read from the material's text. */
+  knowledge?: MaterialKnowledge;
   status?: 'published' | 'draft';
   uploadedBy?: string;
   uploadedAt?: string;

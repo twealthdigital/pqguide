@@ -1,4 +1,5 @@
 import type { AppStoreState } from '../../../services/archiveRepository';
+import { ensureMaterialKnowledge } from '../../../services/intelligence/materialKnowledge';
 import { buildPlatformAnalysis, type PlatformAnalysis } from './platformAnalysis';
 
 /**
@@ -49,6 +50,15 @@ export interface PlatformSnapshot {
     byPastQuestionCount: Array<{ course: string; school: string; pastQuestions: number; sessions: number }>;
     withInsufficientPastQuestions: Array<{ course: string; school: string; pastQuestions: number }>;
     withoutStudyMaterials: Array<{ course: string; school: string }>;
+  };
+  /** What the platform has read and understood from published study materials. */
+  materialUnderstanding: {
+    materialsAnalysed: number;
+    materialsUnreadable: number;
+    topicsIdentified: number;
+    definitionsFound: number;
+    formulasFound: number;
+    unreadableMaterials: Array<{ title: string; course: string }>;
   };
   departmentsWithIncompleteResources: Array<{
     school: string;
@@ -286,6 +296,21 @@ export function buildPlatformSnapshot(
         .slice(0, MAX_LIST)
         .map((c) => ({ course: c.course, school: c.school })),
     },
+    materialUnderstanding: (() => {
+      const ks = publishedMaterials.map((m) => ({ m, k: m.knowledge ?? ensureMaterialKnowledge(m) }));
+      const readable = ks.filter((x) => x.k.readable);
+      return {
+        materialsAnalysed: readable.length,
+        materialsUnreadable: ks.length - readable.length,
+        topicsIdentified: readable.reduce((n, x) => n + x.k.topics.length, 0),
+        definitionsFound: readable.reduce((n, x) => n + x.k.definitions.length, 0),
+        formulasFound: readable.reduce((n, x) => n + x.k.formulas.length, 0),
+        unreadableMaterials: ks
+          .filter((x) => !x.k.readable)
+          .slice(0, MAX_LIST)
+          .map((x) => ({ title: x.m.title, course: x.m.courseCode })),
+      };
+    })(),
     departmentsWithIncompleteResources: topN(
       [...deptMap.values()].filter((d) => d.students > 0 && (d.pastQuestions === 0 || d.studyMaterials === 0)),
       (a, b) => b.students - a.students
