@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { useVisibleContent } from '../hooks/useVisibleContent';
 import { ArrowRight, FileText } from 'lucide-react';
 import type { PastQuestionDoc } from '../core/types';
 import { useArchiveSearch } from '../hooks/useArchiveSearch';
@@ -47,6 +48,7 @@ const DocRow: React.FC<{ doc: PastQuestionDoc; onOpen: (doc: PastQuestionDoc) =>
 
 export const PastQuestionsScreen: React.FC<PastQuestionsScreenProps> = ({ onOpenDocument }) => {
   const search = useArchiveSearch();
+  const visible = useVisibleContent();
   const {
     store,
     activeSchool,
@@ -74,11 +76,11 @@ export const PastQuestionsScreen: React.FC<PastQuestionsScreenProps> = ({ onOpen
   const published = useMemo(
     () =>
       sortDocs(
-        store.documents.filter(
+        visible.documents.filter(
           (d) => d.status === 'published' && d.schoolId === store.selectedSchoolId
         )
       ),
-    [store.documents, store.selectedSchoolId]
+    [visible.documents, store.selectedSchoolId]
   );
 
   const recent = useMemo(() => {

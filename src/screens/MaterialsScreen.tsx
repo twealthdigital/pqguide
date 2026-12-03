@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useVisibleContent } from '../hooks/useVisibleContent';
 import { ArrowRight, BookOpen, Search } from 'lucide-react';
 import type { StudyMaterial } from '../core/types';
 import { useArchiveStore } from '../hooks/useArchiveStore';
@@ -30,6 +31,7 @@ const searchableText = (m: StudyMaterial): string =>
 
 export const MaterialsScreen: React.FC<MaterialsScreenProps> = ({ onOpenMaterial }) => {
   const store = useArchiveStore();
+  const visible = useVisibleContent();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -48,12 +50,12 @@ export const MaterialsScreen: React.FC<MaterialsScreenProps> = ({ onOpenMaterial
 
   const publishedMaterials = useMemo(
     () =>
-      store.materials.filter(
+      visible.materials.filter(
         (m) =>
           (m.status ?? 'published') === 'published' &&
           (!m.schoolId || m.schoolId === store.selectedSchoolId)
       ),
-    [store.materials, store.selectedSchoolId]
+    [visible.materials, store.selectedSchoolId]
   );
 
   const courses = useMemo(

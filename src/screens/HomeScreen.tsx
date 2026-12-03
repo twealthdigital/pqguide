@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { useVisibleContent } from '../hooks/useVisibleContent';
 import { ArrowRight, CheckCircle2, FileText, FolderOpen } from 'lucide-react';
 import type { AppScreen, PastQuestionDoc } from '../core/types';
 import type { PaywallContext } from '../core/subscription';
@@ -26,6 +27,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNavigate,
 }) => {
   const search = useArchiveSearch();
+  const visible = useVisibleContent();
   const {
     store,
     activeSchool,
@@ -57,7 +59,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   }, [focusSearchSignal, searchInputRef]);
 
-  const publishedForSchool = store.documents.filter(
+  const publishedForSchool = visible.documents.filter(
     (d) => d.status === 'published' && d.schoolId === activeSchool.id
   );
   const heroFeaturedDoc = filteredDocs[0] ?? publishedForSchool[0];

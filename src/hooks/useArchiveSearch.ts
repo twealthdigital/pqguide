@@ -4,6 +4,7 @@ import type { PastQuestionDoc, SemesterType } from '../core/types';
 import type { SearchActionPhase } from '../components/ui/WaveHeader';
 import { archiveRepository } from '../services/archiveRepository';
 import { useArchiveStore } from './useArchiveStore';
+import { useVisibleContent } from './useVisibleContent';
 
 export const LEVELS = ['All', '100L', '200L', '300L', '400L', '500L'];
 export const SEMESTERS: Array<SemesterType | 'All'> = [
@@ -20,6 +21,7 @@ export const SEMESTERS: Array<SemesterType | 'All'> = [
  */
 export function useArchiveSearch() {
   const store = useArchiveStore();
+  const visible = useVisibleContent();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
   const filterSubmitTimerRef = useRef<number | null>(null);
@@ -77,7 +79,7 @@ export function useArchiveSearch() {
 
   const filteredDocs = useMemo<PastQuestionDoc[]>(() => {
     const q = appliedQuery.trim().toLowerCase();
-    return store.documents.filter((doc) => {
+    return visible.documents.filter((doc) => {
       if (doc.status !== 'published') return false;
       if (doc.schoolId !== activeSchool.id) return false;
       if (
@@ -99,7 +101,7 @@ export function useArchiveSearch() {
       );
     });
   }, [
-    store.documents,
+    visible.documents,
     activeSchool.id,
     appliedSession,
     appliedSemester,

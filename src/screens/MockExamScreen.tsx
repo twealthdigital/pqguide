@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVisibleContent } from '../hooks/useVisibleContent';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -113,15 +114,16 @@ export const MockExamScreen: React.FC<MockExamScreenProps> = ({
   onSubmitted,
 }) => {
   const store = useArchiveStore();
+  const visible = useVisibleContent();
   const accountRestricted = isRestrictedAccount(currentUser);
   const examCms = store.siteCms.studentUi;
 
   const docs = useMemo(
     () =>
-      store.documents.filter(
+      visible.documents.filter(
         (d) => d.status === 'published' && d.schoolId === store.selectedSchoolId
       ),
-    [store.documents, store.selectedSchoolId]
+    [visible.documents, store.selectedSchoolId]
   );
   const courses = useMemo(() => listExamCourses(docs), [docs]);
 

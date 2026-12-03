@@ -44,6 +44,8 @@ import {
 import { HomeScreenSkeleton } from './components/ui/Skeleton';
 import { LoadingScreen } from './screens/LoadingScreen';
 import { HomeScreen } from './screens/HomeScreen';
+import { studentScopeFor, isVisibleToScope } from './core/contentVisibility';
+import { ContentScopeProvider } from './hooks/useVisibleContent';
 
 // Onboarding and auth are only needed by signed-out users, so they stay out of
 // the main bundle that returning (signed-in) users download.
@@ -252,6 +254,25 @@ function AppContent() {
     authenticatedStudent?.role === 'school_admin' ||
     (authenticatedStudent?.role === 'super_admin' && effectiveWorkspace === 'school_admin');
 
+  // Students only ever see content from their own school, department and level.
+  const contentScope = useMemo(
+    () => studentScopeFor(authenticatedStudent, store.selectedSchoolId),
+    [
+      authenticatedStudent?.role,
+      authenticatedStudent?.assignedSchoolId,
+      authenticatedStudent?.department,
+      authenticatedStudent?.level,
+      store.selectedSchoolId,
+    ]
+  );
+
+  // A student's university is fixed to their own; they cannot switch to another.
+  useEffect(() => {
+    if (contentScope && store.selectedSchoolId !== contentScope.schoolId) {
+      archiveRepository.setSelectedSchool(contentScope.schoolId);
+    }
+  }, [contentScope, store.selectedSchoolId]);
+
   const unreadCount = useMemo(
     () =>
       effectiveWorkspace === 'super_admin'
@@ -391,16 +412,24 @@ function AppContent() {
   ]);
 
   const selectedDoc = useMemo(
-    () => store.documents.find((d) => d.id === selectedDocId) ?? null,
-    [store.documents, selectedDocId]
+    () => {
+      const doc = store.documents.find((d) => d.id === selectedDocId) ?? null;
+      return doc && contentScope && !isVisibleToScope(doc, contentScope) ? null : doc;
+    },
+    [store.documents, selectedDocId, contentScope]
   );
 
   const selectedMaterial = useMemo(
-    () =>
-      store.materials.find(
-        (m) => m.id === selectedMaterialId && (m.status ?? 'published') === 'published'
-      ) ?? null,
-    [store.materials, selectedMaterialId]
+    () => {
+      const material =
+        store.materials.find(
+          (m) => m.id === selectedMaterialId && (m.status ?? 'published') === 'published'
+        ) ?? null;
+      return material && contentScope && !isVisibleToScope(material, contentScope)
+        ? null
+        : material;
+    },
+    [store.materials, selectedMaterialId, contentScope]
   );
 
   const scrollTop = () => window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1667,6 +1696,7 @@ function AppContent() {
         onView={handleViewDropIn}
         onDismiss={handleDismissDropIn}
       />
+      <ContentScopeProvider scope={contentScope}>
       <NavigationShell
       activeScreen={activeScreen}
       parentScreen={parentScreen}
@@ -1827,6 +1857,7 @@ function AppContent() {
         )}
       </Suspense>
     </NavigationShell>
+      </ContentScopeProvider>
     </>
   );
 }
