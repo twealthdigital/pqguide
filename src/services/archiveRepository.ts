@@ -1,4 +1,9 @@
 import {
+  checkOfficialUploadAuthority,
+  type OfficialUploadKind,
+  type UploadAuthority,
+} from '../core/uploadPolicy';
+import {
   canManageSchoolDocument,
   hasPermission,
   isActiveAccount,
@@ -490,6 +495,26 @@ class ArchiveRepository {
     }
   }
 
+  /**
+   * Throws unless the actor may add official academic content of this kind.
+   * Students are always refused. Call before storing any file.
+   */
+  assertCanUploadOfficial(
+    actor: AuthenticatedUser | null | undefined,
+    kind: OfficialUploadKind
+  ): asserts actor is AuthenticatedUser {
+    const verdict = this.checkUploadAuthority(actor, kind);
+    if (!verdict.ok) throw new Error(verdict.reason);
+  }
+
+  /** Non-throwing form of the same check, for UI that needs to show a message. */
+  checkUploadAuthority(
+    actor: AuthenticatedUser | null | undefined,
+    kind: OfficialUploadKind
+  ): UploadAuthority {
+    return checkOfficialUploadAuthority(actor, kind, this.state.accounts);
+  }
+
   setSelectedSchool(schoolId: string): void {
     const exists = this.state.schools.some((s) => s.id === schoolId && s.isActive);
     if (!exists) return;
@@ -769,9 +794,7 @@ class ArchiveRepository {
   // -------------------------------------------------------------------------
 
   addDocument(actor: AuthenticatedUser | null | undefined, doc: PastQuestionDoc): PastQuestionDoc {
-    if (!isActiveAccount(actor)) {
-      throw new Error('Authentication required to upload past questions.');
-    }
+    this.assertCanUploadOfficial(actor, 'past_question');
 
     const canAll = hasPermission(actor, 'pq:manage_all');
     const canSchool = hasPermission(actor, 'pq:upload_school');
@@ -1007,6 +1030,7 @@ class ArchiveRepository {
     actor: AuthenticatedUser | null | undefined,
     material: StudyMaterial
   ): StudyMaterial {
+    this.assertCanUploadOfficial(actor, 'study_material');
     this.requirePermission(
       actor,
       'materials:manage',
@@ -2367,6 +2391,7 @@ class ArchiveRepository {
       processingDurationMs?: number;
     }
   ): AcademicDocumentRecord {
+    this.assertCanUploadOfficial(actor, 'academic_document');
     this.requirePermission(
       actor,
       'docs:scan_submit',
@@ -2622,6 +2647,7 @@ class ArchiveRepository {
     actor: AuthenticatedUser | null | undefined,
     payload: { fileName: string; reason: string }
   ): void {
+    this.assertCanUploadOfficial(actor, 'academic_document');
     this.requirePermission(
       actor,
       'docs:scan_submit',

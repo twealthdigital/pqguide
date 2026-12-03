@@ -201,6 +201,13 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     setBannerError(null);
     setNotice(null);
 
+    // Refuse before any file is read or stored.
+    const authority = archiveRepository.checkUploadAuthority(currentUser, 'academic_document');
+    if (!authority.ok) {
+      setBannerError(authority.reason);
+      return;
+    }
+
     if (files.length > MAX_UPLOAD_BATCH_FILES) {
       setBannerError(`Please select up to ${MAX_UPLOAD_BATCH_FILES} files at a time.`);
       return;
