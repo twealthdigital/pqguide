@@ -45,8 +45,8 @@ export const PastQuestionsManagerTab: React.FC<PastQuestionsManagerTabProps> = (
   const [schoolId, setSchoolId] = useState(store.schools[0]?.id ?? 'sch-aaua');
   const [courseCode, setCourseCode] = useState('');
   const [courseTitle, setCourseTitle] = useState('');
-  const [faculty, setFaculty] = useState('General Studies Unit');
-  const [department, setDepartment] = useState('General Studies');
+  const [faculty, setFaculty] = useState('');
+  const [department, setDepartment] = useState('');
   const [level, setLevel] = useState<PastQuestionDoc['level']>('100L');
   const [session, setSession] = useState('2024/2025');
   const [semester, setSemester] = useState<SemesterType>('First Semester');
@@ -154,10 +154,10 @@ export const PastQuestionsManagerTab: React.FC<PastQuestionsManagerTabProps> = (
         id: `doc-${Date.now()}`,
         schoolId: targetSchool.id,
         schoolCode: targetSchool.code,
-        courseCode: courseCode.trim().toUpperCase() || 'CSC 101',
+        courseCode: courseCode.trim().toUpperCase(),
         courseTitle: courseTitle.trim() || 'Past Question',
-        department: department.trim() || 'General Studies',
-        faculty: faculty.trim() || 'Academic Affairs',
+        department: department.trim(),
+        faculty: faculty.trim(),
         level,
         session,
         year: parsedYear,

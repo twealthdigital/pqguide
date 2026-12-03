@@ -135,7 +135,7 @@ function pastQuestion(id: string, schoolId = 'sch-aaua'): PastQuestionDoc {
 }
 function material(id: string): StudyMaterial {
   return {
-    id, schoolId: 'sch-aaua', courseCode: 'CSC 301', courseTitle: 'Operating Systems', level: '300L',
+    id, schoolId: 'sch-aaua', faculty: 'Science', department: 'Computer Science', courseCode: 'CSC 301', courseTitle: 'Operating Systems', level: '300L',
     title: 'Scheduling notes', summary: 'Notes', readMinutes: 3, sections: [], status: 'published',
   } as StudyMaterial;
 }

@@ -1,3 +1,4 @@
+import { validateAcademicContext, type AcademicContext } from '../core/academicContext';
 import {
   checkOfficialUploadAuthority,
   type OfficialUploadKind,
@@ -507,6 +508,16 @@ class ArchiveRepository {
     if (!verdict.ok) throw new Error(verdict.reason);
   }
 
+  /** Throws a clear message unless the upload belongs to a real academic context. */
+  private requireAcademicContext(
+    input: Parameters<typeof validateAcademicContext>[0],
+    opts: { requireSession?: boolean; requireCategory?: boolean } = {}
+  ): AcademicContext {
+    const result = validateAcademicContext(input, { schools: this.state.schools, ...opts });
+    if (!result.ok) throw new Error(result.message);
+    return result.context;
+  }
+
   /** Non-throwing form of the same check, for UI that needs to show a message. */
   checkUploadAuthority(
     actor: AuthenticatedUser | null | undefined,
@@ -815,16 +826,22 @@ class ArchiveRepository {
       throw new Error('Selected university does not exist.');
     }
 
+    const ctx = this.requireAcademicContext(
+      { ...doc, schoolId: school.id },
+      { requireSession: true }
+    );
+
     const sanitizedDoc: PastQuestionDoc = {
       ...doc,
       id: doc.id || `doc-${Date.now()}`,
-      schoolId: school.id,
-      schoolCode: school.code,
-      courseCode: sanitizeIdentifier(doc.courseCode, 24).toUpperCase() || 'CSC 101',
+      schoolId: ctx.schoolId,
+      schoolCode: ctx.schoolCode,
+      courseCode: ctx.courseCode,
       courseTitle: sanitizeSingleLine(doc.courseTitle, 160) || 'Past Question',
-      department: sanitizeSingleLine(doc.department, 120) || 'General Studies',
-      faculty: sanitizeSingleLine(doc.faculty, 120) || 'Academic Affairs',
-      session: sanitizeIdentifier(doc.session, 20) || '2024/2025',
+      department: ctx.department,
+      faculty: ctx.faculty,
+      level: ctx.level,
+      session: ctx.session ?? doc.session,
       originalFileName: sanitizeSingleLine(doc.originalFileName, 180) || 'upload.pdf',
       scannedPagePreviewUrl: sanitizeSafeUrl(doc.scannedPagePreviewUrl),
       extractedText: sanitizePlainText(doc.extractedText, 40_000),
@@ -1037,19 +1054,17 @@ class ArchiveRepository {
       'Only Super Administrators can upload and manage study materials.'
     );
 
-    const school =
-      this.state.schools.find((s) => s.id === (material.schoolId || 'sch-aaua')) ??
-      this.state.schools[0];
+    const ctx = this.requireAcademicContext(material);
 
     const normalized: StudyMaterial = {
       id: material.id || `mat-${Date.now()}`,
-      schoolId: school.id,
-      schoolCode: school.code,
-      faculty: sanitizeSingleLine(material.faculty, 120) || 'General Studies Unit',
-      department: sanitizeSingleLine(material.department, 120) || 'General Studies',
-      courseCode: sanitizeIdentifier(material.courseCode, 24).toUpperCase() || 'GNS 101',
+      schoolId: ctx.schoolId,
+      schoolCode: ctx.schoolCode,
+      faculty: ctx.faculty,
+      department: ctx.department,
+      courseCode: ctx.courseCode,
       courseTitle: sanitizeSingleLine(material.courseTitle, 160) || 'Study Guide',
-      level: sanitizeIdentifier(material.level, 16) || '100L',
+      level: ctx.level,
       title: sanitizeSingleLine(material.title, 180) || 'Untitled Study Material',
       summary: sanitizePlainText(material.summary, 600),
       readMinutes: Math.max(1, Math.min(120, Math.round(material.readMinutes || 5))),
@@ -1087,8 +1102,8 @@ class ArchiveRepository {
           normalized.status === 'published' ? 'material_published' : 'material_uploaded',
           'study_material',
           normalized.id,
-          `${normalized.status === 'published' ? 'Published' : 'Saved draft'} study material "${normalized.title}" (${normalized.courseCode}) for ${school.code}`,
-          school.id
+          `${normalized.status === 'published' ? 'Published' : 'Saved draft'} study material "${normalized.title}" (${normalized.courseCode}) for ${ctx.schoolCode}`,
+          ctx.schoolId
         ),
         ...prev.auditLogs,
       ].slice(0, 300),
@@ -1127,11 +1142,11 @@ class ArchiveRepository {
       schoolCode,
       faculty:
         patch.faculty !== undefined
-          ? sanitizeSingleLine(patch.faculty, 120)
+          ? sanitizeSingleLine(patch.faculty, 120) || existing.faculty
           : existing.faculty,
       department:
         patch.department !== undefined
-          ? sanitizeSingleLine(patch.department, 120)
+          ? sanitizeSingleLine(patch.department, 120) || existing.department
           : existing.department,
       courseCode:
         patch.courseCode !== undefined
@@ -2402,8 +2417,19 @@ class ArchiveRepository {
       actor.role === 'school_admin' && actor.assignedSchoolId
         ? actor.assignedSchoolId
         : payload.schoolId || this.state.selectedSchoolId;
-    const school =
-      this.state.schools.find((s) => s.id === requestedSchoolId) ?? this.state.schools[0];
+    const school = this.state.schools.find((s) => s.id === requestedSchoolId);
+    const ctx = this.requireAcademicContext(
+      {
+        schoolId: school?.id,
+        faculty: payload.faculty || actor.faculty,
+        department: payload.department || actor.department,
+        level: payload.level,
+        courseCode: payload.courseCode,
+        session: payload.session,
+        category: payload.category,
+      },
+      { requireSession: true, requireCategory: true }
+    );
 
     const replacing = payload.replaceDocId
       ? this.state.academicDocuments.find((d) => d.id === payload.replaceDocId)
@@ -2439,16 +2465,16 @@ class ArchiveRepository {
     const record: AcademicDocumentRecord = {
       id: docId,
       title: sanitizeSingleLine(payload.title, 180) || sanitizeSingleLine(payload.originalFileName, 120),
-      courseCode: sanitizeIdentifier(payload.courseCode, 24).toUpperCase() || 'GEN 101',
+      courseCode: ctx.courseCode,
       courseTitle: sanitizeSingleLine(payload.courseTitle, 160) || 'Academic Document',
-      department: sanitizeSingleLine(payload.department || actor.department || 'General Studies', 120),
-      faculty: sanitizeSingleLine(payload.faculty || actor.faculty || 'Academic Affairs', 120),
-      level: payload.level,
-      schoolId: school?.id ?? 'sch-aaua',
-      schoolCode: school?.code ?? 'AAUA',
-      session: sanitizeIdentifier(payload.session, 20) || '2024/2025',
+      department: ctx.department,
+      faculty: ctx.faculty,
+      level: ctx.level,
+      schoolId: ctx.schoolId,
+      schoolCode: ctx.schoolCode,
+      session: ctx.session ?? payload.session,
       semester: payload.semester,
-      category: payload.category,
+      category: ctx.category ?? payload.category,
       submittedById: actor.id,
       submittedByName: sanitizeSingleLine(actor.fullName, 120),
       submittedByRole: actor.role,

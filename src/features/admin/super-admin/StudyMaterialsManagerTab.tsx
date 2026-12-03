@@ -43,8 +43,8 @@ export const StudyMaterialsManagerTab: React.FC<StudyMaterialsManagerTabProps> =
   const [schoolId, setSchoolId] = useState(store.schools[0]?.id ?? 'sch-aaua');
   const [courseCode, setCourseCode] = useState('');
   const [courseTitle, setCourseTitle] = useState('');
-  const [faculty] = useState('General Studies Unit');
-  const [department, setDepartment] = useState('General Studies');
+  const [faculty, setFaculty] = useState('');
+  const [department, setDepartment] = useState('');
   const [level, setLevel] = useState('100L');
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
@@ -360,6 +360,17 @@ export const StudyMaterialsManagerTab: React.FC<StudyMaterialsManagerTabProps> =
                 ]}
                 onChange={setLevel}
               />
+              <div>
+                <label className="block text-xs font-medium text-[#686C78] mb-1">
+                  Faculty
+                </label>
+                <input
+                  type="text"
+                  value={faculty}
+                  onChange={(e) => setFaculty(e.target.value)}
+                  className="w-full min-h-[38px] rounded-xl bg-[#F6F7F9] border border-[#1A1B20]/10 px-2.5 text-xs font-semibold"
+                />
+              </div>
               <div>
                 <label className="block text-xs font-medium text-[#686C78] mb-1">
                   Department
