@@ -1295,6 +1295,16 @@ export interface DocumentReviewNote {
   note: string;
 }
 
+export interface PreviousOriginalFile {
+  originalFileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  sha256: string;
+  originalFileRef?: StorageObjectRef;
+  replacedAt: string;
+  replacedByName: string;
+}
+
 export interface AcademicDocumentRecord {
   id: string;
   title: string;
@@ -1320,6 +1330,8 @@ export interface AcademicDocumentRecord {
   sha256: string;
   duplicateOfDocId?: string;
   originalFileRef?: StorageObjectRef;
+  /** Earlier originals kept when this document was updated with a new file. Oldest first. */
+  previousOriginals?: PreviousOriginalFile[];
   optimizedPreviewUrl?: string;
   pageCount: number;
   extractedText: string;

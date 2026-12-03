@@ -11,6 +11,11 @@ export interface DocumentBinaryPayload {
 
 export interface DocumentStorageAdapter {
   readonly kind: 'indexeddb' | 'memory';
+  /**
+   * Stores a file. With `requireDurable`, the write must reach persistent
+   * storage; if it cannot, this throws instead of quietly keeping a copy that
+   * would disappear when the page is closed.
+   */
   putBinary(payload: {
     folder: 'originals' | 'optimized' | 'diagrams';
     docId: string;
@@ -18,8 +23,10 @@ export interface DocumentStorageAdapter {
     mimeType: string;
     bytes?: Uint8Array;
     dataUrl?: string;
+    requireDurable?: boolean;
   }): Promise<StorageObjectRef>;
-  getBinary(key: string): Promise<DocumentBinaryPayload | null>;
+  /** `bypassCache` reads from persistent storage only, for integrity checks. */
+  getBinary(key: string, options?: { bypassCache?: boolean }): Promise<DocumentBinaryPayload | null>;
   deleteBinary(key: string): Promise<void>;
 }
 
@@ -61,6 +68,7 @@ class HybridDocumentStorageAdapter implements DocumentStorageAdapter {
     mimeType: string;
     bytes?: Uint8Array;
     dataUrl?: string;
+    requireDurable?: boolean;
   }): Promise<StorageObjectRef> {
     const safeName = payload.fileName.replace(/[^\w.\-]+/g, '_').slice(0, 80) || 'file';
     const key = `${payload.folder}/${payload.docId}/${Date.now()}_${safeName}`;
@@ -72,7 +80,8 @@ class HybridDocumentStorageAdapter implements DocumentStorageAdapter {
     const record: DocumentBinaryPayload = {
       key,
       dataUrl: payload.dataUrl,
-      bytes: payload.bytes,
+      // Own copy, so nothing the caller does with its buffer later can change the stored file.
+      bytes: payload.bytes ? payload.bytes.slice() : undefined,
       mimeType: payload.mimeType,
       sizeBytes,
       storedAt,
@@ -98,8 +107,19 @@ class HybridDocumentStorageAdapter implements DocumentStorageAdapter {
           storedAt,
         };
       } catch {
-        // Fallback to memory cache without blocking document scanning
+        if (payload.requireDurable) {
+          memoryMap.delete(key);
+          throw new Error(
+            'The original file could not be saved on this device. Free some space or try another browser, then upload again.'
+          );
+        }
+        // Without requireDurable the copy stays in memory for this session only.
       }
+    } else if (payload.requireDurable) {
+      memoryMap.delete(key);
+      throw new Error(
+        'This browser cannot keep files between visits, so the original could not be saved. Use a different browser.'
+      );
     }
 
     return {
@@ -111,8 +131,11 @@ class HybridDocumentStorageAdapter implements DocumentStorageAdapter {
     };
   }
 
-  async getBinary(key: string): Promise<DocumentBinaryPayload | null> {
-    const cached = memoryMap.get(key);
+  async getBinary(
+    key: string,
+    options?: { bypassCache?: boolean }
+  ): Promise<DocumentBinaryPayload | null> {
+    const cached = options?.bypassCache ? undefined : memoryMap.get(key);
     if (cached) return cached;
 
     if (canUseIndexedDb()) {
@@ -126,7 +149,7 @@ class HybridDocumentStorageAdapter implements DocumentStorageAdapter {
         });
         db.close();
         if (found) {
-          memoryMap.set(key, found);
+          if (!options?.bypassCache) memoryMap.set(key, found);
           return found;
         }
       } catch {

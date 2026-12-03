@@ -416,6 +416,9 @@ function buildNewDocumentNotification(args: {
   };
 }
 
+/** How many earlier originals a document keeps in its list. */
+export const MAX_PREVIOUS_ORIGINALS = 20;
+
 function createAuditEntry(
   actor: Pick<AuthenticatedUser, 'id' | 'fullName' | 'email' | 'role'>,
   action: AuditActionType,
@@ -2525,6 +2528,19 @@ class ArchiveRepository {
         submittedAt: replacing.submittedAt,
         schoolId: replacing.schoolId,
         schoolCode: replacing.schoolCode,
+        // The file being replaced stays available. Updating never discards an original.
+        previousOriginals: [
+          ...(replacing.previousOriginals ?? []),
+          {
+            originalFileName: replacing.originalFileName,
+            mimeType: replacing.mimeType,
+            fileSizeBytes: replacing.fileSizeBytes,
+            sha256: replacing.sha256,
+            originalFileRef: replacing.originalFileRef,
+            replacedAt: now,
+            replacedByName: sanitizeSingleLine(actor.fullName, 120),
+          },
+        ].slice(-MAX_PREVIOUS_ORIGINALS),
       });
       this.syncCatalogFromAcademicDoc(replacing, true);
     }

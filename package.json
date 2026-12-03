@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/auth.test.ts tests/documentIntelligence.test.ts tests/scrollLock.test.ts tests/aiAccess.test.ts tests/noStudentAiChat.test.ts tests/noAdminAiChat.test.ts tests/superAdminAiInterface.test.ts tests/platformSnapshot.test.ts tests/platformKnowledge.test.ts tests/platformAnalysis.test.ts tests/aiActions.test.ts tests/academicAiIndependence.test.ts tests/academicQuestionParser.test.ts tests/documentIntake.test.ts"
+    "test": "tsx --test tests/auth.test.ts tests/documentIntelligence.test.ts tests/scrollLock.test.ts tests/aiAccess.test.ts tests/noStudentAiChat.test.ts tests/noAdminAiChat.test.ts tests/superAdminAiInterface.test.ts tests/platformSnapshot.test.ts tests/platformKnowledge.test.ts tests/platformAnalysis.test.ts tests/aiActions.test.ts tests/academicAiIndependence.test.ts tests/academicQuestionParser.test.ts tests/documentIntake.test.ts tests/originalPreservation.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

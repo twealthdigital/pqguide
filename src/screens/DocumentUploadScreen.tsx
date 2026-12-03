@@ -356,7 +356,9 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
     replaceInputRef.current?.click();
   };
 
-  const openOriginal = async (doc: AcademicDocumentRecord) => {
+  const openOriginal = async (
+    doc: Pick<AcademicDocumentRecord, 'originalFileRef' | 'originalFileName' | 'mimeType'>
+  ) => {
     const ok = await downloadOriginalDocumentFile({
       originalFileRefKey: doc.originalFileRef?.key,
       originalFileName: doc.originalFileName,
@@ -754,6 +756,27 @@ export const DocumentUploadScreen: React.FC<DocumentUploadScreenProps> = ({
             >
               Download original
             </TactileButton>
+            {(previewRecord.previousOriginals?.length ?? 0) > 0 && (
+              <div className="space-y-2">
+                <p className="text-sm font-semibold text-[#1A1B20]">Earlier versions</p>
+                {[...(previewRecord.previousOriginals ?? [])].reverse().map((prev) => (
+                  <div key={`${prev.sha256}-${prev.replacedAt}`} className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-[#1A1B20] break-words min-w-0">
+                      {prev.originalFileName} ({formatBytes(prev.fileSizeBytes)}), replaced{' '}
+                      {new Date(prev.replacedAt).toLocaleDateString()}
+                    </p>
+                    <TactileButton
+                      variant="light"
+                      size="sm"
+                      icon={<Download className="w-3.5 h-3.5" />}
+                      onClick={() => void openOriginal(prev)}
+                    >
+                      Download
+                    </TactileButton>
+                  </div>
+                ))}
+              </div>
+            )}
             {previewRecord.extractedText.trim() ? (
               <pre className="whitespace-pre-wrap break-words text-sm text-[#1A1B20] font-sans">
                 {previewRecord.extractedText}

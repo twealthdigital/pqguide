@@ -9,7 +9,7 @@ import {
   computeSha256Hex,
   validateMagicAndSecurity,
 } from '../intelligence/fileSecurity';
-import { documentStorageAdapter } from '../intelligence/storageAdapter';
+import { documentStorageAdapter, type DocumentStorageAdapter } from '../intelligence/storageAdapter';
 
 /**
  * Clean-document intake.
@@ -155,10 +155,21 @@ export async function extractPdfText(
   }
 }
 
+export interface IntakeOptions {
+  /** Where the original is kept. Defaults to the browser document store. */
+  adapter?: DocumentStorageAdapter;
+  /**
+   * The original must survive closing the page. Defaults to true in a browser
+   * and false where there is no browser storage at all (tests, server).
+   */
+  requireDurableStorage?: boolean;
+}
+
 export async function intakeCleanDocument(
   file: { name: string; type?: string; size?: number },
   bytes: Uint8Array,
-  docId: string
+  docId: string,
+  options: IntakeOptions = {}
 ): Promise<IntakeResultOrError> {
   const size = file.size ?? bytes.byteLength;
   if (size > MAX_UPLOAD_FILE_BYTES) {
@@ -215,13 +226,38 @@ export async function intakeCleanDocument(
   const mimeType =
     file.type || MIME_BY_EXTENSION[check.extension.toLowerCase()] || 'application/octet-stream';
 
-  const originalStorageRef = await documentStorageAdapter.putBinary({
-    folder: 'originals',
-    docId,
-    fileName: check.safeFileName,
-    mimeType,
-    bytes,
-  });
+  const adapter = options.adapter ?? documentStorageAdapter;
+  const requireDurable = options.requireDurableStorage ?? typeof window !== 'undefined';
+
+  // Keep our own copy of the file as received, so the stored original cannot be
+  // affected by anything that happens to `bytes` afterwards.
+  let originalStorageRef: StorageObjectRef;
+  try {
+    originalStorageRef = await adapter.putBinary({
+      folder: 'originals',
+      docId,
+      fileName: check.safeFileName,
+      mimeType,
+      bytes,
+      requireDurable,
+    });
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : 'The original file could not be saved.',
+    };
+  }
+
+  // Read the stored copy back from storage itself and compare it with what was uploaded.
+  const stored = await adapter.getBinary(originalStorageRef.key, { bypassCache: true }).catch(() => null);
+  const storedHash = stored?.bytes ? await computeSha256Hex(stored.bytes) : null;
+  if (storedHash !== sha256 && (requireDurable || storedHash !== null)) {
+    await adapter.deleteBinary(originalStorageRef.key).catch(() => undefined);
+    return {
+      ok: false,
+      error: 'The saved copy of this file could not be verified, so the upload was stopped. Try again.',
+    };
+  }
 
   return {
     ok: true,
